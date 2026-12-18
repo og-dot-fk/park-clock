@@ -1,7 +1,7 @@
 /* Park clock service worker: caches every file so the app opens with no signal.
    To push a new version to phones, change CACHE (e.g. parkclock-v2). The phone
    picks it up on the next open and reloads once into the new version. */
-const CACHE = 'parkclock-v2';
+const CACHE = 'parkclock-v3';
 const FILES = [
   './',
   'index.html',
@@ -30,9 +30,16 @@ self.addEventListener('activate', (event) => {
 });
 
 // Cache first: the app never needs the network once installed.
+// On localhost (testing on the computer) the network goes first, so edits show.
+const DEV = self.location.hostname === 'localhost' || self.location.hostname === '127.0.0.1';
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
+  if (DEV) {
+    event.respondWith(fetch(req).catch(() => caches.match(req, { ignoreSearch: true })
+      .then((hit) => hit || caches.match('index.html'))));
+    return;
+  }
   event.respondWith(
     caches.match(req, { ignoreSearch: true }).then((hit) => {
       if (hit) return hit;

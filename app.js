@@ -24,6 +24,9 @@ const DEFAULT_SETTINGS = {
   dimStart: 22 * 60, // minutes after midnight
   dimEnd: 6 * 60,
   drift: true,
+  anim: 'slide',     // clock digit animation, see ANIM_LIST
+  face: 'plain',     // plain | cards
+  motion: true,      // screen changes, customer view, price rows, StandBy
 };
 
 /* ---------- Pure functions ---------- */
@@ -191,6 +194,8 @@ function validateRates(r) {
 const LANGS = ['both', 'en', 'es'];
 const STARTS = ['clock', 'checker', 'standby'];
 const WEIGHTS = [100, 300, 600];
+const ANIM_LIST = ['off', 'slide', 'flip', 'blur', 'weight', 'roll', 'pop', 'focus', 'split'];
+const FACES = ['plain', 'cards'];
 
 function checksum(s) {
   let h = 7;
@@ -205,6 +210,7 @@ function encodeSettings(s) {
     r.tiers[2].max, r.tiers[2].price, r.day,
     s.warn, s.autoClear, LANGS.indexOf(s.lang), WEIGHTS.indexOf(s.weight),
     +s.daylight, STARTS.indexOf(s.start), +s.keepOn, +s.dim, s.dimStart, s.dimEnd, +s.drift,
+    ANIM_LIST.indexOf(s.anim), FACES.indexOf(s.face), +s.motion,
   ];
   const body = nums.map((n) => Math.round(n * 100).toString(36)).join('.');
   return 'PC1-' + body + '-' + checksum(body);
@@ -215,18 +221,57 @@ function decodeSettings(code) {
     const m = /^PC1-([0-9a-z.]+)-([0-9a-z]{2})$/.exec(String(code).trim().toLowerCase().replace(/^pc1/, 'PC1'));
     if (!m || checksum(m[1]) !== m[2]) return null;
     const n = m[1].split('.').map((x) => parseInt(x, 36) / 100);
-    if (n.length !== 18 || n.some((x) => !isFinite(x))) return null;
+    // 18 numbers: code from before clock animations; 21: with them
+    if ((n.length !== 18 && n.length !== 21) || n.some((x) => !isFinite(x))) return null;
+    if (n.length === 18) n.push(ANIM_LIST.indexOf('slide'), 0, 1);
     const s = {
       rates: { tiers: [{ max: n[0], price: n[1] }, { max: n[2], price: n[3] }, { max: n[4], price: n[5] }], day: n[6] },
       warn: n[7], autoClear: n[8], lang: LANGS[n[9]], weight: WEIGHTS[n[10]],
       daylight: !!n[11], start: STARTS[n[12]], keepOn: !!n[13], dim: !!n[14],
       dimStart: n[15], dimEnd: n[16], drift: !!n[17],
+      anim: ANIM_LIST[n[18]], face: FACES[n[19]], motion: !!n[20],
     };
-    if (!validateRates(s.rates) || !s.lang || !s.weight || !s.start) return null;
+    if (!validateRates(s.rates) || !s.lang || !s.weight || !s.start || !s.anim || !s.face) return null;
     if (![5, 10, 15, 30].includes(s.warn) || ![0, 15, 30, 60].includes(s.autoClear)) return null;
     if (!(s.dimStart >= 0 && s.dimStart < 1440 && s.dimEnd >= 0 && s.dimEnd < 1440)) return null;
     return s;
   } catch (e) { return null; }
+}
+
+/* Drawer: what should be in the cash drawer */
+
+// Prices to count: each tier price, the 2- and 3-day prices, and any added ones
+function drawerPrices(rates, extras) {
+  const last = rates.tiers[rates.tiers.length - 1].price;
+  const all = rates.tiers.map((t) => t.price).concat([last + rates.day, last + 2 * rates.day], extras || []);
+  return [...new Set(all.map(Number).filter((p) => isFinite(p) && p > 0))].sort((a, b) => a - b);
+}
+
+// Rows to count: Validation ($5 a day, so 1, 2 and 3 days like $13/$26/$39)
+// and Handicap ($5) first, then each price. key is where the count is saved.
+const DRAWER_SPECIAL = [
+  { key: 'val', label: 'Validation', sub: '1 day', price: 5 },
+  { key: 'val2', label: 'Validation', sub: '2 days', price: 10 },
+  { key: 'val3', label: 'Validation', sub: '3 days', price: 15 },
+  { key: 'hc', label: 'Handicap', sub: 'Handicap', price: 5 },
+];
+function drawerRows(rates, extras) {
+  return DRAWER_SPECIAL.map((r) => Object.assign({}, r))
+    .concat(drawerPrices(rates, extras).map((p) => ({ key: String(p), price: p })));
+}
+
+// counts: { row key: how many }. Works in cents so totals are exact.
+function drawerTotal(rows, counts, start) {
+  const n = (v) => { const x = Math.floor(Number(v)); return isFinite(x) && x > 0 ? x : 0; };
+  let tickets = 0, cents = 0;
+  rows.forEach((r) => {
+    const c = n((counts || {})[r.key]);
+    tickets += c;
+    cents += Math.round(r.price * 100) * c;
+  });
+  const s = Number(start);
+  const startCents = isFinite(s) && s > 0 ? Math.round(s * 100) : 0;
+  return { tickets, sales: cents / 100, total: (cents + startCents) / 100 };
 }
 
 function inNightWindow(now, start, end) {
@@ -239,8 +284,172 @@ if (typeof module !== 'undefined' && module.exports) {
     fee, resolveEntry, nextIncrease, change, minutesParked, windows, formatWhen,
     formatTime, formatDuration, paidOptions, tierLabels, validateRates,
     encodeSettings, decodeSettings, inNightWindow, DEFAULT_RATES, DEFAULT_SETTINGS,
+    drawerPrices, drawerRows, drawerTotal,
   };
 }
+
+/* ANIM-START ---------- Clock digit animations ----------
+   Each digit is a cell holding its current value. When it changes, the old
+   digit leaves first and only then does the new one arrive, so the two never
+   sit on top of each other. (Copied as-is into the lab gallery page.) */
+
+const ANIM_NAMES = {
+  off: 'Off', slide: 'Slide', flip: 'Flip', blur: 'Fade + blur', weight: 'Weight pulse',
+  roll: 'Roll down', pop: 'Pop', focus: 'Focus pull', split: 'Split',
+};
+const EASE_IN = 'cubic-bezier(.45,0,.9,.4)';
+const EASE_OUT = 'cubic-bezier(.15,.75,.25,1)';
+
+// Simple styles: keyframes for the old digit leaving, then the new arriving.
+const ANIMS = {
+  slide: {
+    out: [{ transform: 'none', opacity: 1 }, { transform: 'translateY(-45%)', opacity: 0 }], outT: 200,
+    in: [{ transform: 'translateY(45%)', opacity: 0 }, { transform: 'none', opacity: 1 }], inT: 420,
+  },
+  roll: {
+    out: [{ transform: 'none', opacity: 1 }, { transform: 'translateY(45%)', opacity: 0 }], outT: 200,
+    in: [{ transform: 'translateY(-45%)', opacity: 0 }, { transform: 'none', opacity: 1 }], inT: 420,
+  },
+  blur: {
+    out: [{ opacity: 1, filter: 'blur(0)' }, { opacity: 0, filter: 'blur(.06em)' }], outT: 260,
+    in: [{ opacity: 0, filter: 'blur(.08em)' }, { opacity: 1, filter: 'blur(0)' }], inT: 480,
+  },
+  pop: {
+    out: [{ transform: 'none', opacity: 1 }, { transform: 'scale(1.18)', opacity: 0 }], outT: 170,
+    in: [{ transform: 'scale(.55)', opacity: 0 }, { transform: 'scale(1.06)', opacity: 1, offset: 0.7 },
+      { transform: 'none', opacity: 1 }], inT: 440,
+  },
+  focus: {
+    out: [{ transform: 'none', opacity: 1, filter: 'blur(0)' }, { transform: 'scale(.88)', opacity: 0, filter: 'blur(.04em)' }], outT: 220,
+    in: [{ transform: 'scale(1.22)', opacity: 0, filter: 'blur(.1em)' }, { transform: 'none', opacity: 1, filter: 'blur(0)' }], inT: 520,
+  },
+};
+
+function digitCells(text) {
+  return [...text].map((c) => '<span class="dg"><span class="dg-v">' + c + '</span></span>').join('');
+}
+
+// Show `text` in el (one cell per character). Returns how many cells animate.
+// o: { style, animate, weight, delay, gap }
+function setDigits(el, text, o) {
+  if (el.children.length !== text.length || !el.firstElementChild.classList.contains('dg')) {
+    el.innerHTML = digitCells(text);
+    return 0;
+  }
+  let n = 0;
+  [...text].forEach((c, i) => {
+    const cell = el.children[i];
+    const v = cell.firstElementChild;
+    const from = v.textContent;
+    if (from === c) return;
+    if (!o.animate || !o.style || o.style === 'off' || !cell.animate) {
+      cell.querySelectorAll('i').forEach((x) => x.remove());
+      v.textContent = c; v.style.visibility = '';
+      return;
+    }
+    animateCell(cell, from, c, o.style, o.weight || 100, (o.delay || 0) + n * (o.gap || 70));
+    n++;
+  });
+  return n;
+}
+
+function animateCell(cell, from, to, style, weight, delay) {
+  cell.querySelectorAll('i').forEach((x) => x.remove()); // one still running
+  const v = cell.firstElementChild;
+  v.textContent = to;              // keeps the cell's size
+  v.style.visibility = 'hidden';
+  const layer = (ch, cls) => {
+    const x = document.createElement('i');
+    x.textContent = ch;
+    if (cls) x.className = cls;
+    cell.appendChild(x);
+    return x;
+  };
+  const run = (x, kf, dur, d, easing) =>
+    x.animate(kf, { duration: dur, delay: delay + d, easing: easing || 'linear', fill: 'both' });
+  // Visible only between start and end (ms from the start of this cell)
+  const showOnly = (x, end) => { x.style.opacity = 0; x.animate([{ opacity: 1 }, { opacity: 1 }], { duration: delay + end }); };
+  const hideUntil = (x, start) => { x.animate([{ opacity: 0 }, { opacity: 0 }], { duration: delay + start }); };
+  let last;
+
+  if (style === 'flip') {
+    // Split-flap: the old top half folds down over the old bottom half, then
+    // the new bottom half unfolds below the new top half.
+    const T1 = 260, T2 = 320;
+    showOnly(layer(from, 'bot'), T1);
+    hideUntil(layer(to, 'top'), T1);
+    run(layer(from, 'top flap'), [{ transform: 'perspective(2.5em) rotateX(0)' },
+      { transform: 'perspective(2.5em) rotateX(-90deg)' }], T1, 0, 'cubic-bezier(.5,0,.9,.5)');
+    last = run(layer(to, 'bot flap'), [{ transform: 'perspective(2.5em) rotateX(90deg)' },
+      { transform: 'perspective(2.5em) rotateX(0)' }], T2, T1, 'cubic-bezier(.1,.6,.3,1)');
+  } else if (style === 'split') {
+    // The old digit breaks into top and bottom halves that drift apart,
+    // then the new one fades in.
+    const T1 = 300, T2 = 380;
+    run(layer(from, 'top'), [{ transform: 'none', opacity: 1 }, { transform: 'translateY(-28%)', opacity: 0 }], T1, 0, EASE_IN);
+    run(layer(from, 'bot'), [{ transform: 'none', opacity: 1 }, { transform: 'translateY(28%)', opacity: 0 }], T1, 0, EASE_IN);
+    last = run(layer(to), [{ opacity: 0, transform: 'scale(.94)' }, { opacity: 1, transform: 'none' }], T2, T1, EASE_OUT);
+  } else if (style === 'weight') {
+    // The digit swells to the other end of the weight range, swaps, settles.
+    const peak = weight >= 400 ? 100 : 600;
+    run(layer(from), [{ fontWeight: weight, opacity: 1 }, { fontWeight: peak, opacity: 1, offset: 0.8 },
+      { fontWeight: peak, opacity: 0 }], 300, 0, 'ease-in');
+    last = run(layer(to), [{ fontWeight: peak, opacity: 0 }, { fontWeight: peak, opacity: 1, offset: 0.15 },
+      { fontWeight: weight, opacity: 1 }], 620, 300, 'ease-out');
+  } else {
+    const a = ANIMS[style] || ANIMS.slide;
+    run(layer(from), a.out, a.outT, 0, EASE_IN);
+    last = run(layer(to), a.in, a.inT, a.outT, EASE_OUT);
+  }
+
+  const lastEl = last.effect && last.effect.target;
+  last.finished.then(() => {
+    if (!lastEl || !lastEl.isConnected) return; // replaced by a newer change
+    cell.querySelectorAll('i').forEach((x) => x.remove());
+    v.style.visibility = '';
+  }).catch(() => {});
+}
+// Cards face: the whole card drops like a real flip clock. The top half of
+// the old card falls toward you, then the new bottom half lands with a
+// small bounce. Layers have the card's color, so nothing shows through.
+function setCard(el, text, o) {
+  const old = [...el.querySelectorAll('.dg-v')].map((v) => v.textContent).join('');
+  if (old === text && el.querySelector('.dg')) return 0;
+  setDigits(el, text, { animate: false });
+  if (!o.animate || !old || old.length !== text.length || !el.animate) return 0;
+  el.querySelectorAll('.card-l').forEach((x) => x.remove()); // one still running
+  const delay = o.delay || 0;
+  const layer = (t, cls) => {
+    const x = document.createElement('span');
+    x.className = 'card-l ' + cls;
+    x.innerHTML = digitCells(t);
+    el.appendChild(x);
+    return x;
+  };
+  const T1 = 300, T2 = 420;
+  const P = 'perspective(3em) ';
+  // Under the falling flap: new top half, old bottom half (until covered)
+  layer(text, 'top');
+  const oldBot = layer(old, 'bot');
+  oldBot.animate([{ opacity: 1 }, { opacity: 1 }], { duration: delay + T1 + T2 * 0.55 });
+  oldBot.style.opacity = 0;
+  layer(old, 'top flap').animate([
+    { transform: P + 'rotateX(0)', filter: 'brightness(1)' },
+    { transform: P + 'rotateX(-90deg)', filter: 'brightness(.55)' },
+  ], { duration: T1, delay, easing: 'cubic-bezier(.55,0,.9,.45)', fill: 'both' });
+  const last = layer(text, 'bot flap').animate([
+    { transform: P + 'rotateX(90deg)', filter: 'brightness(.55)' },
+    { transform: P + 'rotateX(0)', filter: 'brightness(1)', offset: 0.6 },
+    { transform: P + 'rotateX(14deg)', filter: 'brightness(.92)', offset: 0.78 },
+    { transform: P + 'rotateX(0)', filter: 'brightness(1)' },
+  ], { duration: T2, delay: delay + T1, easing: 'cubic-bezier(.3,.6,.4,1)', fill: 'both' });
+  const lastEl = last.effect && last.effect.target;
+  last.finished.then(() => {
+    if (lastEl && lastEl.isConnected) el.querySelectorAll('.card-l').forEach((x) => x.remove());
+  }).catch(() => {});
+  return 1;
+}
+/* ANIM-END */
 
 /* ---------- UI (browser only) ---------- */
 
@@ -260,6 +469,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
         // Anything else out of range: fall back to defaults, keep good prices
         if (!decodeSettings(encodeSettings(s))) s = Object.assign(clone(DEFAULT_SETTINGS), { rates: s.rates });
       }
+      // Phones set to Reduce Motion start with animations off until chosen
+      if ((!raw || !('anim' in JSON.parse(raw))) && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        s.anim = 'off'; s.motion = false;
+      }
     } catch (e) { /* storage unavailable: run on defaults */ }
     return s;
   }
@@ -278,13 +491,26 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
 
   function pad(n) { return String(n).padStart(2, '0'); }
 
+  let clockReady = false; // no animation on the very first draw
+  const shown = (el) => clockReady && document.visibilityState === 'visible' && el.getClientRects().length > 0;
+
   function renderClock() {
     const now = new Date();
     let h = now.getHours() % 12; if (h === 0) h = 12;
     const hh = pad(h), mm = pad(now.getMinutes());
     const ap = now.getHours() >= 12 ? 'PM' : 'AM';
-    document.querySelectorAll('[data-hh]').forEach((el) => { el.textContent = hh; });
-    document.querySelectorAll('[data-mm]').forEach((el) => { el.textContent = mm; });
+    const o = { style: settings.anim, weight: settings.weight };
+    document.querySelectorAll('.big-time, .sb-time').forEach((t) => {
+      const animate = shown(t);
+      if (settings.face === 'cards') {
+        // Minutes drop first, the hour card right after
+        const n = setCard(t.querySelector('[data-mm]'), mm, { animate });
+        setCard(t.querySelector('[data-hh]'), hh, { animate, delay: n * 120 });
+        return;
+      }
+      const n = setDigits(t.querySelector('[data-hh]'), hh, Object.assign({ animate }, o));
+      setDigits(t.querySelector('[data-mm]'), mm, Object.assign({ animate, delay: n * 70 }, o));
+    });
     document.querySelectorAll('[data-ap]').forEach((el) => {
       el.innerHTML = '<span>' + ap[0] + '</span><span>' + ap[1] + '</span>';
     });
@@ -300,12 +526,31 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
       return '<li><span class="price">$' + win.fee + '</span><span class="when"><span class="range">' +
         range + '</span><span class="sub">' + labels[i] + '</span></span></li>';
     }).join('');
+    rollChanged($('#rows'), prevRows);
     $('#sb-rows').innerHTML = w.slice(0, 3).map((win, i) => {
       const range = i === 0
         ? 'since ' + formatWhen(win.from, now, true)
         : formatWhen(win.from, now, true) + ' – ' + formatWhen(win.to, now, true);
       return '<li><span class="price">$' + win.fee + '</span><span class="sub">' + range + '</span></li>';
     }).join('');
+    rollChanged($('#sb-rows'), prevSbRows);
+    clockReady = true;
+  }
+
+  // Price rows: text that changed since the last draw rolls into place.
+  const prevRows = [], prevSbRows = [];
+  function rollChanged(list, prev) {
+    const animate = settings.motion && shown(list);
+    list.querySelectorAll('li').forEach((li, i) => {
+      li.querySelectorAll('.price, .range, .sub').forEach((el, j) => {
+        const key = i + ':' + j;
+        if (animate && prev[key] != null && prev[key] !== el.textContent) {
+          el.classList.add('roll');
+          el.style.animationDelay = (i * 60) + 'ms';
+        }
+        prev[key] = el.textContent;
+      });
+    });
   }
 
   /* ----- Ticket checker ----- */
@@ -325,6 +570,24 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
     const e = resolveEntry(ck.digits, new Date(), ck.ampm, ck.dayOffset);
     return e && e.valid ? fee(minutesParked(e.date, new Date()), settings.rates) : null;
   }
+
+  // One-shot animation: restart a CSS class (only with Motion effects on)
+  function fx(el, cls) {
+    if (!settings.motion || !el) return;
+    el.classList.remove(cls);
+    void el.offsetWidth;
+    el.classList.add(cls);
+    // Each class's keyframes share its name, so other animations ending inside it are ignored
+    const end = (ev) => {
+      if (ev.target !== el || ev.animationName !== cls) return;
+      el.classList.remove(cls);
+      el.removeEventListener('animationend', end);
+      el.removeEventListener('animationcancel', end);
+    };
+    el.addEventListener('animationend', end);
+    el.addEventListener('animationcancel', end); // screen hidden mid-way: don't replay later
+  }
+  const seen = { invalid: false, fee: '', change: '', hasFee: false };
 
   function renderChecker() {
     const now = new Date();
@@ -385,6 +648,18 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
     const c = f != null && paid != null ? change(f, paid) : null;
     $('#ck-change').textContent = c != null ? '$' + c : paid != null && f != null ? 'Short $' + (f - paid) : '';
     $('#checker .ck-change').classList.toggle('show', paid != null && f != null);
+
+    // Motion effects, each only when something actually changed
+    const invalid = !!ck.digits && !valid;
+    const feeText = valid ? feeBtn.textContent : '';
+    const changeText = $('#ck-change').textContent;
+    if (state.view === 'checker') {
+      if (invalid && !seen.invalid) fx($('#ck-time'), 'fx-shake');         // 1. bad time
+      if (feeText && feeText !== seen.fee) fx(feeBtn, 'fx-focus');          // 3. new fee
+      if (changeText && changeText !== seen.change) fx($('#ck-change'), 'fx-bounce'); // 5. change
+      if (valid && !seen.hasFee) fx(feeBtn, 'fx-ping');                      // 6. tap me
+    }
+    seen.invalid = invalid; seen.fee = feeText; seen.change = changeText; seen.hasFee = valid;
   }
 
   function clearChecker() {
@@ -480,8 +755,30 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
     $('#cv-close').textContent = t.close;
     state.customer = true;
     $('#customer').hidden = false;
+    if (settings.motion && $('#customer').animate) {
+      $('#customer').animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: 'ease-out' });
+      $('#cv-fee').animate([{ transform: 'scale(.8)', opacity: 0 }, { transform: 'scale(1.04)', opacity: 1, offset: 0.7 },
+        { transform: 'none', opacity: 1 }], { duration: 480, easing: EASE_OUT });
+      if (c != null) countUp($('#cv-change'), c, 750, 260);
+      fx($('#cv-total'), 'fx-track');
+    }
+  }
+  // Change counts up from $0 to the amount
+  function countUp(el, to, dur, delay) {
+    const whole = Number.isInteger(to);
+    const t0 = performance.now() + delay;
+    el.textContent = '$0';
+    const step = (t) => {
+      if (!state.customer) { el.textContent = '$' + to; return; }
+      const p = Math.min(1, Math.max(0, (t - t0) / dur));
+      const x = to * (1 - Math.pow(1 - p, 3));
+      el.textContent = p >= 1 ? '$' + to : '$' + (whole ? Math.round(x) : x.toFixed(2));
+      if (p < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
   }
   function closeCustomer() {
+    clearFx($('#customer'));
     state.customer = false;
     $('#customer').hidden = true;
     checkerTap(); // auto-clear counts again from now
@@ -522,6 +819,31 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
   }
   function head(label, note) {
     return '<div class="row-head"><span>' + label + '</span>' + (note ? '<span class="row-note">' + note + '</span>' : '') + '</div>';
+  }
+
+  // Settings preview clock: steps one minute every 2.4 s while Settings is open
+  let pvMin = 12 * 60 + 58, pvTimer = null;
+  function pvText() {
+    const h = Math.floor(pvMin / 60) % 12 || 12;
+    return [pad(h), pad(pvMin % 60)];
+  }
+  function pvStep() {
+    pvMin = pvMin >= 13 * 60 + 1 ? 12 * 60 + 58 : pvMin + 1;
+    const [h, m] = pvText();
+    const hEl = $('#settings-body [data-pv-h]'), mEl = $('#settings-body [data-pv-m]');
+    if (!hEl || !mEl) return;
+    if (settings.face === 'cards') {
+      const n = setCard(mEl, m, { animate: true });
+      setCard(hEl, h, { animate: true, delay: n * 120 });
+      return;
+    }
+    const o = { style: settings.anim, weight: settings.weight, animate: true };
+    const n = setDigits(hEl, h, o);
+    setDigits(mEl, m, Object.assign({ delay: n * 70 }, o));
+  }
+  function pvLoop(on) {
+    clearInterval(pvTimer);
+    if (on) pvTimer = setInterval(() => { if (document.visibilityState === 'visible') pvStep(); }, 2400);
   }
 
   function renderSettings() {
@@ -565,6 +887,15 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
           seg('weight', [[100, '<span class="w-sample" style="font-weight:100">5:17</span>', '<span class="w-name">Hairline</span>'],
             [300, '<span class="w-sample" style="font-weight:300">5:17</span>', '<span class="w-name">Regular</span>'],
             [600, '<span class="w-sample" style="font-weight:600">5:17</span>', '<span class="w-name">Bold</span>']]).replace('class="seg"', 'class="seg weights"') + '</div>' +
+        '<div class="row col">' + head('Clock face') +
+          seg('face', [['plain', 'Plain'], ['cards', 'Cards']]) + '</div>' +
+        '<div class="row col">' + head('Clock animation', settings.face === 'cards' ? 'Cards drop like a flip clock' : 'When the minute changes') +
+          '<div class="anim-preview" aria-hidden="true"><span class="tile" data-pv-h>' + digitCells(pvText()[0]) +
+          '</span><span class="ampm"><span>P</span><span>M</span></span><span class="tile" data-pv-m>' + digitCells(pvText()[1]) + '</span></div>' +
+          (settings.face === 'cards'
+            ? '<p class="row-sub">With Cards, each card drops when the minute changes. Switch to Plain to pick another style.</p>'
+            : seg('anim', ANIM_LIST.map((k) => [k, ANIM_NAMES[k]])).replace('class="seg"', 'class="seg anim-grid"')) + '</div>' +
+        sw('motion', 'Motion effects', 'Screen changes, customer view, price rows') +
         sw('daylight', 'Daylight mode', 'White screen for bright booths') +
         '<div class="row col">' + head('Start screen', 'Sideways always shows StandBy') +
           seg('start', [['clock', 'Clock'], ['checker', 'Checker'], ['standby', 'StandBy']]) + '</div>' +
@@ -625,7 +956,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
   body.addEventListener('click', async (ev) => {
     const b = ev.target.closest('button');
     if (!b) return;
-    if (b.dataset.seg) { settings[b.dataset.seg] = JSON.parse(b.dataset.val); settingsChanged(); return; }
+    if (b.dataset.seg) {
+      settings[b.dataset.seg] = JSON.parse(b.dataset.val); settingsChanged();
+      if (b.dataset.seg === 'anim' || b.dataset.seg === 'face') { pvStep(); pvLoop(true); }
+      return;
+    }
     if (b.dataset.toggle) { settings[b.dataset.toggle] = !settings[b.dataset.toggle]; settingsChanged(); return; }
     if (b.dataset.editHours) {
       ui.editHours = +b.dataset.editHours; renderSettings();
@@ -661,12 +996,141 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
     }
   });
 
+  /* ----- Drawer count ----- */
+
+  // Saved apart from settings: counts stay until "Clear counts" (a new shift).
+  const DRAWER_KEY = 'parkclock.drawer.v1';
+  function loadDrawer() {
+    const d = { counts: {}, extras: [], start: '' };
+    try {
+      const saved = JSON.parse(localStorage.getItem(DRAWER_KEY) || 'null');
+      if (saved && typeof saved === 'object') {
+        if (saved.counts && typeof saved.counts === 'object') d.counts = saved.counts;
+        if (Array.isArray(saved.extras)) d.extras = saved.extras.filter((x) => Number(x) > 0);
+        if (saved.start != null) d.start = String(saved.start);
+      }
+    } catch (e) { /* storage unavailable: start empty */ }
+    return d;
+  }
+  const drawer = loadDrawer();
+  const dui = { confirmClear: false, addMsg: '' };
+  function saveDrawer() {
+    try { localStorage.setItem(DRAWER_KEY, JSON.stringify(drawer)); } catch (e) { /* ignore */ }
+  }
+  const money = (n) => '$' + n.toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(n) ? 0 : 2, maximumFractionDigits: 2 });
+  const rowsNow = () => drawerRows(settings.rates, drawer.extras);
+
+  function renderDrawer() {
+    const isExtra = (p) => drawer.extras.map(Number).includes(p) && !drawerPrices(settings.rates, []).includes(p);
+    const row = (r) => {
+      const name = r.label ? r.label + ' ' + r.sub + ' ' + money(r.price) : money(r.price);
+      return '<div class="row dr-row">' +
+        (r.label
+          ? '<span class="dr-price dr-tag"><span>' + money(r.price) + '</span><small>' + r.sub + '</small></span>'
+          : '<span class="dr-price">' + money(r.price) + (isExtra(r.price) ? '<button class="dr-remove" data-remove="' + r.price + '" aria-label="Remove ' + name + '">×</button>' : '') + '</span>') +
+        '<span class="dr-step"><button class="dr-btn" data-step="-1" data-dk="' + r.key + '" aria-label="One less: ' + name + '">−</button>' +
+        '<input class="num dr-count" data-count="' + r.key + '" inputmode="numeric" pattern="[0-9]*" value="' + esc(drawer.counts[r.key] || '') + '" placeholder="0" aria-label="How many: ' + name + '">' +
+        '<button class="dr-btn" data-step="1" data-dk="' + r.key + '" aria-label="One more: ' + name + '">+</button></span>' +
+        '<span class="dr-line" data-line="' + r.key + '"></span></div>';
+    };
+    const rows = rowsNow();
+    $('#drawer-body').innerHTML =
+      '<section class="group"><h2>Validation stickers, $5 a day</h2><div class="card">' +
+        rows.filter((r) => r.label === 'Validation').map(row).join('') +
+      '</div></section>' +
+      '<section class="group"><h2>Handicap</h2><div class="card">' +
+        rows.filter((r) => r.label === 'Handicap').map(row).join('') +
+      '</div></section>' +
+      '<section class="group"><h2>Tickets at each price</h2><div class="card">' +
+        rows.filter((r) => !r.label).map(row).join('') +
+        '<div class="row dr-add"><span class="row-label">Add a price</span><label class="money">$<input class="num" id="dr-new" inputmode="decimal" placeholder="0" aria-label="New price"></label>' +
+          '<button class="pill chip" data-act="dr-add">Add</button></div>' +
+        (dui.addMsg ? '<p class="row-msg">' + dui.addMsg + '</p>' : '') +
+      '</div></section>' +
+      '<section class="group"><h2>Cash</h2><div class="card">' +
+        '<div class="row"><div class="row-text"><span>Starting cash</span><span class="row-sub">What the drawer had before the first ticket</span></div>' +
+        '<label class="money">$<input class="num dr-start" id="dr-start" inputmode="decimal" placeholder="0" value="' + esc(drawer.start) + '" aria-label="Starting cash"></label></div>' +
+      '</div></section>' +
+      '<p class="st-footer">Counts stay on this phone until you tap Clear counts.</p>' +
+      (dui.confirmClear ? '<div class="dialog-back"><div class="dialog" role="alertdialog" aria-label="Clear all counts?">' +
+        '<p>Clear all counts?</p><p class="dialog-sub">Starting cash and added prices stay.</p><div class="dialog-btns"><button class="pill chip" data-act="dr-cancel">Cancel</button>' +
+        '<button class="pill chip danger" data-act="dr-confirm">Clear</button></div></div></div>' : '');
+    updateDrawerTotals();
+  }
+
+  // Totals only: typing in a box doesn't rebuild the list (keeps the keyboard open)
+  function updateDrawerTotals() {
+    const rows = rowsNow();
+    const t = drawerTotal(rows, drawer.counts, drawer.start);
+    $('#dr-total').textContent = money(t.total);
+    const start = t.total - t.sales;
+    $('#dr-sub').textContent = t.tickets + (t.tickets === 1 ? ' ticket' : ' tickets') + ', ' + money(t.sales) +
+      (start ? ' + ' + money(start) + ' starting cash' : '');
+    document.querySelectorAll('#drawer-body [data-line]').forEach((el) => {
+      const one = drawerTotal(rows.filter((r) => r.key === el.dataset.line), drawer.counts, 0).sales;
+      el.textContent = one ? money(one) : '';
+    });
+  }
+
+  const dbody = $('#drawer-body');
+  dbody.addEventListener('input', (ev) => {
+    const t = ev.target;
+    if (t.dataset.count != null) {
+      const v = t.value.replace(/\D/g, '').slice(0, 4);
+      if (v !== t.value) t.value = v;
+      if (v) drawer.counts[t.dataset.count] = +v; else delete drawer.counts[t.dataset.count];
+    } else if (t.id === 'dr-start') {
+      drawer.start = t.value.replace(/[^0-9.]/g, '');
+    } else return;
+    saveDrawer(); updateDrawerTotals();
+  });
+  dbody.addEventListener('focusin', (ev) => { if (ev.target.matches('.dr-count')) ev.target.select(); });
+  dbody.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter') return;
+    if (ev.target.id === 'dr-new') { ev.preventDefault(); addDrawerPrice(); } else if (ev.target.matches('input')) ev.target.blur();
+  });
+  function addDrawerPrice() {
+    const v = Math.round(Number($('#dr-new').value) * 100) / 100;
+    if (!(v > 0 && v < 10000)) { dui.addMsg = 'Type a price above $0'; renderDrawer(); return; }
+    if (drawerPrices(settings.rates, drawer.extras).includes(v)) { dui.addMsg = money(v) + ' is already on the list'; renderDrawer(); return; }
+    drawer.extras.push(v); dui.addMsg = ''; saveDrawer(); renderDrawer();
+  }
+  dbody.addEventListener('click', (ev) => {
+    const b = ev.target.closest('button');
+    if (!b) return;
+    if (b.dataset.step) {
+      const k = b.dataset.dk;
+      const v = Math.max(0, Math.min(9999, (+drawer.counts[k] || 0) + +b.dataset.step));
+      if (v) drawer.counts[k] = v; else delete drawer.counts[k];
+      const inp = dbody.querySelector('[data-count="' + k + '"]');
+      if (inp) inp.value = v || '';
+      fx(dbody.querySelector('[data-line="' + k + '"]'), 'fx-focus');
+      saveDrawer(); updateDrawerTotals();
+      return;
+    }
+    if (b.dataset.remove) {
+      const p = Number(b.dataset.remove);
+      drawer.extras = drawer.extras.filter((x) => Number(x) !== p);
+      delete drawer.counts[String(p)];
+      saveDrawer(); renderDrawer();
+      return;
+    }
+    switch (b.dataset.act) {
+      case 'dr-add': addDrawerPrice(); break;
+      case 'dr-cancel': dui.confirmClear = false; renderDrawer(); break;
+      case 'dr-confirm': drawer.counts = {}; dui.confirmClear = false; saveDrawer(); renderDrawer(); break;
+    }
+  });
+  $('#drawer-clear').addEventListener('click', () => { dui.confirmClear = true; renderDrawer(); });
+
   /* ----- Look: weight, daylight, night dimming, burn-in drift ----- */
 
   function applyLook() {
     const root = document.documentElement;
     root.style.setProperty('--clock-weight', settings.weight);
     root.classList.toggle('daylight', !!settings.daylight);
+    root.classList.toggle('cards', settings.face === 'cards');
+    root.classList.toggle('motion', !!settings.motion);
     const night = !settings.daylight && settings.dim &&
       inNightWindow(new Date(), settings.dimStart, settings.dimEnd) &&
       Date.now() - state.lastTouch > 2 * MIN;
@@ -678,8 +1142,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
     const idle = Date.now() - state.lastTouch >= 2 * MIN;
     if (settings.drift && !settings.daylight && wakeActive() && idle) {
       const r = () => Math.round((Math.random() * 2 - 1) * 8);
+      // With motion on, glide slowly to the new spot instead of a quick shift
+      stage.style.transition = settings.motion ? 'transform 40s ease-in-out' : '';
       stage.style.transform = 'translate(' + r() + 'px,' + r() + 'px)';
-    } else {
+    } else if (stage.style.transform) {
+      stage.style.transition = 'transform .5s ease';
       stage.style.transform = '';
     }
   }
@@ -717,11 +1184,29 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
 
   /* ----- Views ----- */
 
+  let booted = false;
+  // Effects cut short by a screen change must not replay when it comes back
+  function clearFx(root) {
+    root.querySelectorAll('[class*="fx-"]').forEach((el) =>
+      [...el.classList].filter((c) => c.startsWith('fx-')).forEach((c) => el.classList.remove(c)));
+  }
   function show(view) {
+    clearFx(document.getElementById('stage'));
     state.view = view;
     document.body.dataset.view = view;
     if (view === 'checker') { renderChecker(); checkerTap(); }
     if (view === 'settings') { ui.editHours = null; ui.priceMsg = ''; renderSettings(); $('#settings').scrollTop = 0; }
+    if (view === 'drawer') { dui.confirmClear = false; dui.addMsg = ''; renderDrawer(); $('#drawer').scrollTop = 0; }
+    pvLoop(view === 'settings');
+    if (booted && view === 'clock') { fx($('#rows'), 'fx-rows'); fx($('#sb-rows'), 'fx-rows'); }
+    // Screen change: the new screen fades and rises in
+    if (booted && settings.motion) {
+      document.querySelectorAll('.screen').forEach((scr) => {
+        scr.classList.remove('enter');
+        if (scr.getClientRects().length) { void scr.offsetWidth; scr.classList.add('enter'); }
+      });
+    }
+    booted = true;
   }
 
   function touched() {
@@ -732,6 +1217,22 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
   }
 
   document.addEventListener('pointerdown', touched, { passive: true });
+  document.addEventListener('touchstart', () => {}, { passive: true }); // lets :active show on iPhone
+
+  // No zooming: iPhone Safari can ignore the viewport setting, so also block
+  // its pinch gestures, two-finger moves, and Ctrl/Cmd zoom on a computer.
+  const noZoom = (ev) => ev.preventDefault();
+  ['gesturestart', 'gesturechange', 'gestureend'].forEach((t) =>
+    document.addEventListener(t, noZoom, { passive: false }));
+  document.addEventListener('touchmove', (ev) => {
+    if (ev.touches.length > 1) ev.preventDefault();
+  }, { passive: false });
+  document.addEventListener('wheel', (ev) => {
+    if (ev.ctrlKey || ev.metaKey) ev.preventDefault();
+  }, { passive: false });
+  document.addEventListener('keydown', (ev) => {
+    if ((ev.ctrlKey || ev.metaKey) && ['+', '=', '-', '_', '0'].includes(ev.key)) ev.preventDefault();
+  });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') { tick(); requestWake(); }
   });
@@ -748,6 +1249,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
   $('#back-to-clock').addEventListener('click', () => show('clock'));
   $('#open-settings').addEventListener('click', () => show('settings'));
   $('#settings-done').addEventListener('click', () => show('clock'));
+  $('#open-drawer').addEventListener('click', () => show('drawer'));
+  $('#drawer-done').addEventListener('click', () => show('clock'));
 
   show(state.view);
   tick();
@@ -762,8 +1265,38 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
       if (hadController && !reloaded) { reloaded = true; location.reload(); }
     });
     navigator.serviceWorker.register('sw.js').catch(() => { /* not on HTTPS: runs online only */ });
+    navigator.serviceWorker.ready.then(checkVersion).catch(() => {});
+  }
+
+  // Update notice: the version is the newest "parkclock-vN" cache. The first
+  // open just remembers it; a later open with a newer one shows a note.
+  const VERSION_KEY = 'parkclock.version';
+  async function checkVersion() {
+    let current = 0;
+    try {
+      (await caches.keys()).forEach((k) => {
+        const m = /^parkclock-v(\d+)$/.exec(k);
+        if (m) current = Math.max(current, +m[1]);
+      });
+    } catch (e) { return; }
+    if (!current) return;
+    let seen = null;
+    try { seen = +localStorage.getItem(VERSION_KEY) || null; } catch (e) { return; }
+    try { localStorage.setItem(VERSION_KEY, String(current)); } catch (e) { /* ignore */ }
+    if (seen && current > seen) showToast('Updated to the latest version (v' + current + ')');
+  }
+
+  function showToast(text) {
+    const t = $('#toast');
+    t.textContent = text;
+    t.classList.remove('out');
+    t.hidden = false;
+    fx(t, 'fx-swing');
+    const hide = () => { t.classList.add('out'); setTimeout(() => { t.hidden = true; }, 400); };
+    const timer = setTimeout(hide, 5000);
+    t.onclick = () => { clearTimeout(timer); hide(); };
   }
 
   // Exposed for checking in the browser console during development.
-  window.parkclock = { settings, state, ck, releaseWake };
+  window.parkclock = { settings, state, ck, releaseWake, showToast };
 })();

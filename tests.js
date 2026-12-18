@@ -175,6 +175,56 @@ test('a settings code round-trips; a broken code gives null', () => {
   assert.strictEqual(decodeSettings('hello'), null);
   assert.strictEqual(decodeSettings(code.slice(0, -3) + 'zzz'), null);
 });
+test('the code keeps the clock animation, face and motion choices', () => {
+  const s = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+  s.anim = 'focus'; s.face = 'cards'; s.motion = false;
+  assert.deepStrictEqual(decodeSettings(encodeSettings(s)), s);
+  s.anim = 'off';
+  assert.deepStrictEqual(decodeSettings(encodeSettings(s)), s);
+});
+test('a code copied from the older version still restores, with Slide and motion on', () => {
+  const old = 'PC1-4mo.p0.99c.uk.3340.104.104.15o.2bc.0.2s.0.0.2s.2s.2tuo.rs0.2s-17';
+  const s = decodeSettings(old);
+  assert.ok(s, 'old code decodes');
+  assert.strictEqual(s.weight, 300);
+  assert.strictEqual(s.anim, 'slide');
+  assert.strictEqual(s.face, 'plain');
+  assert.strictEqual(s.motion, true);
+});
+test('new settings default to Slide, plain face, motion on', () => {
+  assert.strictEqual(DEFAULT_SETTINGS.anim, 'slide');
+  assert.strictEqual(DEFAULT_SETTINGS.face, 'plain');
+  assert.strictEqual(DEFAULT_SETTINGS.motion, true);
+});
+
+/* ---- Drawer ---- */
+const { drawerPrices, drawerRows, drawerTotal } = app;
+test('drawer prices come from the rates, plus 2- and 3-day prices', () =>
+  assert.deepStrictEqual(drawerPrices(DEFAULT_RATES, []), [9, 11, 13, 26, 39]));
+test('added prices join the list in order, without repeats', () =>
+  assert.deepStrictEqual(drawerPrices(DEFAULT_RATES, [5, 13, 20]), [5, 9, 11, 13, 20, 26, 39]));
+test('drawer rows start with Validation 1, 2 and 3 days ($5 a day) and Handicap, then each price', () => {
+  const rows = drawerRows(DEFAULT_RATES, []);
+  assert.deepStrictEqual(rows.map((r) => r.key), ['val', 'val2', 'val3', 'hc', '9', '11', '13', '26', '39']);
+  assert.deepStrictEqual(rows.slice(0, 4).map((r) => r.price), [5, 10, 15, 5]);
+});
+test('drawer total: validation 2 × 1 day + 1 × 2 days, 1 handicap, 10 × $9, 3 × $13, 2 × $26 = $206', () => {
+  const t = drawerTotal(drawerRows(DEFAULT_RATES, []), { val: 2, val2: 1, hc: 1, 9: 10, 13: 3, 26: 2 }, 0);
+  assert.strictEqual(t.tickets, 19);
+  assert.strictEqual(t.sales, 206);
+  assert.strictEqual(t.total, 206);
+});
+test('starting cash is added to the total', () =>
+  assert.strictEqual(drawerTotal(drawerRows(DEFAULT_RATES, []), { 9: 2 }, 100).total, 118));
+test('empty, negative or broken counts count as zero', () => {
+  const t = drawerTotal(drawerRows(DEFAULT_RATES, []), { 9: '', 11: -3, 13: 'abc', 26: 1, hc: 'x' }, '');
+  assert.strictEqual(t.tickets, 1);
+  assert.strictEqual(t.total, 26);
+});
+test('counts for prices no longer on the list are left out', () =>
+  assert.strictEqual(drawerTotal(drawerRows(DEFAULT_RATES, []), { 9: 1, 17: 5 }, 0).total, 9));
+test('cents add up exactly', () =>
+  assert.strictEqual(drawerTotal(drawerRows(DEFAULT_RATES, [2.5, 0.1]), { '2.5': 3, '0.1': 3 }, 0.2).total, 8));
 
 console.log(`\n${passed} passed, ${failed} failed\n`);
 process.exit(failed ? 1 : 0);

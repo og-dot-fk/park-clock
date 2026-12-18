@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="theme-color" content="#000000">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
@@ -23,10 +23,13 @@
     <button id="open-settings" class="icon-btn" aria-label="Settings">
       <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="12" cy="12" r="3.2"/><path d="M10.3 2.8h3.4l.5 2.4 1.7.7 2-1.4 2.4 2.4-1.4 2 .7 1.7 2.4.5v3.4l-2.4.5-.7 1.7 1.4 2-2.4 2.4-2-1.4-1.7.7-.5 2.4h-3.4l-.5-2.4-1.7-.7-2 1.4-2.4-2.4 1.4-2-.7-1.7-2.4-.5v-3.4l2.4-.5.7-1.7-1.4-2 2.4-2.4 2 1.4 1.7-.7z" stroke-linejoin="round"/></g></svg>
     </button>
+    <button id="open-drawer" class="icon-btn" aria-label="Drawer count">
+      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><rect x="3" y="6.5" width="18" height="12" rx="2"/><circle cx="12" cy="12.5" r="2.4"/><path d="M6 9.5v6M18 9.5v6"/></g></svg>
+    </button>
     <div class="big-time" aria-live="off">
-      <span class="hh" data-hh>12</span>
+      <span class="hh tile" data-hh>12</span>
       <span class="ampm" data-ap></span>
-      <span class="mm" data-mm>00</span>
+      <span class="mm tile" data-mm>00</span>
     </div>
     <p id="date" class="date"></p>
     <ul id="rows" class="rows"></ul>
@@ -36,9 +39,9 @@
   <!-- Landscape StandBy -->
   <main id="standby" class="screen">
     <div class="sb-time">
-      <span class="sb-hh" data-hh>12</span>
+      <span class="sb-hh tile" data-hh>12</span>
       <span class="ampm" data-ap></span>
-      <span class="sb-mm" data-mm>00</span>
+      <span class="sb-mm tile" data-mm>00</span>
     </div>
     <div class="sb-bottom">
       <ul id="sb-rows" class="sb-rows"></ul>
@@ -87,6 +90,20 @@
     </div>
   </main>
 
+  <!-- Drawer: count tickets at each price, see what the drawer should hold -->
+  <main id="drawer" class="screen">
+    <div class="dr-top">
+      <header class="bar">
+        <button id="drawer-done" class="text-btn">Done</button>
+        <button id="drawer-clear" class="text-btn">Clear counts</button>
+      </header>
+      <p class="dr-label">Should be in the drawer</p>
+      <p id="dr-total" class="dr-total">$0</p>
+      <p id="dr-sub" class="dr-sub"></p>
+    </div>
+    <div id="drawer-body"></div>
+  </main>
+
   <!-- Settings (step 4) -->
   <main id="settings" class="screen">
     <header class="bar">
@@ -94,7 +111,7 @@
     </header>
     <h1 class="settings-title">Settings</h1>
     <div id="settings-body"></div>
-    <p class="st-footer">Park clock version 1. Settings stay on this phone and are never sent anywhere.</p>
+    <p class="st-footer">Park clock version 3. Settings stay on this phone and are never sent anywhere.</p>
   </main>
 
 </div>
@@ -102,16 +119,23 @@
 <!-- Customer view: full-screen fee shown to the customer -->
 <div id="customer" class="customer" role="dialog" aria-modal="true" aria-label="Total" hidden>
   <div class="cv-body">
-    <p id="cv-total" class="cv-label">Total / Total a pagar</p>
-    <p id="cv-fee" class="cv-fee"></p>
-    <div id="cv-parked" class="cv-parked"></div>
-    <div id="cv-change-wrap" class="cv-change-wrap">
-      <p id="cv-change-label" class="cv-label">Change / Cambio</p>
-      <p id="cv-change" class="cv-change"></p>
+    <div class="cv-main">
+      <p id="cv-total" class="cv-label">Total / Total a pagar</p>
+      <p id="cv-fee" class="cv-fee"></p>
+    </div>
+    <div class="cv-side">
+      <div id="cv-parked" class="cv-parked"></div>
+      <div id="cv-change-wrap" class="cv-change-wrap">
+        <p id="cv-change-label" class="cv-label">Change / Cambio</p>
+        <p id="cv-change" class="cv-change"></p>
+      </div>
     </div>
   </div>
   <p id="cv-close" class="cv-close">Tap anywhere to close</p>
 </div>
+
+<!-- Shown once after the app updates itself -->
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
 <script src="app.js"></script>
 </body>
