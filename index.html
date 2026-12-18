@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Park clock">
+  <title>Park clock</title>
+  <link rel="preload" href="fonts/InterTight.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-192.png">
+  <link rel="apple-touch-icon" href="icon-192.png">
+</head>
+<body data-view="clock">
+<div id="stage">
+
+  <!-- Portrait clock -->
+  <main id="clock" class="screen">
+    <button id="open-settings" class="icon-btn" aria-label="Settings">
+      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="12" cy="12" r="3.2"/><path d="M10.3 2.8h3.4l.5 2.4 1.7.7 2-1.4 2.4 2.4-1.4 2 .7 1.7 2.4.5v3.4l-2.4.5-.7 1.7 1.4 2-2.4 2.4-2-1.4-1.7.7-.5 2.4h-3.4l-.5-2.4-1.7-.7-2 1.4-2.4-2.4 1.4-2-.7-1.7-2.4-.5v-3.4l2.4-.5.7-1.7-1.4-2 2.4-2.4 2 1.4 1.7-.7z" stroke-linejoin="round"/></g></svg>
+    </button>
+    <div class="big-time" aria-live="off">
+      <span class="hh" data-hh>12</span>
+      <span class="ampm" data-ap></span>
+      <span class="mm" data-mm>00</span>
+    </div>
+    <p id="date" class="date"></p>
+    <ul id="rows" class="rows"></ul>
+    <button id="to-checker" class="pill wide">Check a ticket</button>
+  </main>
+
+  <!-- Landscape StandBy -->
+  <main id="standby" class="screen">
+    <div class="sb-time">
+      <span class="sb-hh" data-hh>12</span>
+      <span class="ampm" data-ap></span>
+      <span class="sb-mm" data-mm>00</span>
+    </div>
+    <div class="sb-bottom">
+      <ul id="sb-rows" class="sb-rows"></ul>
+      <button id="sb-to-checker" class="pill">Check ticket</button>
+    </div>
+  </main>
+
+  <!-- Checker (step 2) -->
+  <main id="checker" class="screen">
+    <header class="bar">
+      <button id="back-to-clock" class="text-btn">Back to clock</button>
+      <span class="bar-time" data-ap-inline></span>
+    </header>
+    <div class="ck-main">
+      <section class="ck-entry">
+        <p class="ck-label" id="ck-label">Time on the ticket</p>
+        <button class="ck-time" id="ck-time" aria-label="Ticket time">
+          <span id="ck-digits" class="ck-digits">–:––</span><span id="ck-ap" class="ck-ap"></span>
+        </button>
+        <div class="ck-opts">
+          <button class="pill chip" id="ck-am">AM</button>
+          <button class="pill chip" id="ck-pm">PM</button>
+          <button class="pill chip" id="ck-day">Today</button>
+        </div>
+        <div class="ck-result" id="ck-result">
+          <div class="ck-info">
+            <p id="ck-parked" class="ck-parked"></p>
+            <p id="ck-next" class="ck-next"></p>
+          </div>
+          <div class="ck-fee-wrap">
+            <button id="ck-fee" class="ck-fee" aria-label="Show the fee to the customer"></button>
+            <span class="ck-hint" aria-hidden="true">Tap to show customer</span>
+          </div>
+        </div>
+        <div class="ck-pay" id="ck-pay">
+          <div class="ck-bills" id="ck-bills"></div>
+          <div class="ck-change"><span class="ck-change-label">Change</span><span id="ck-change" class="ck-change-amt"></span></div>
+        </div>
+      </section>
+      <section class="keypad" id="keypad" aria-label="Keypad">
+        <button class="key" data-k="1">1</button><button class="key" data-k="2">2</button><button class="key" data-k="3">3</button>
+        <button class="key" data-k="4">4</button><button class="key" data-k="5">5</button><button class="key" data-k="6">6</button>
+        <button class="key" data-k="7">7</button><button class="key" data-k="8">8</button><button class="key" data-k="9">9</button>
+        <button class="key text" data-k="clear">Clear</button><button class="key" data-k="0">0</button><button class="key text" data-k="del">Delete</button>
+      </section>
+    </div>
+  </main>
+
+  <!-- Settings (step 4) -->
+  <main id="settings" class="screen">
+    <header class="bar">
+      <button id="settings-done" class="text-btn">Done</button>
+    </header>
+    <h1 class="settings-title">Settings</h1>
+    <div id="settings-body"></div>
+    <p class="st-footer">Park clock version 1. Settings stay on this phone and are never sent anywhere.</p>
+  </main>
+
+</div>
+
+<!-- Customer view: full-screen fee shown to the customer -->
+<div id="customer" class="customer" role="dialog" aria-modal="true" aria-label="Total" hidden>
+  <div class="cv-body">
+    <p id="cv-total" class="cv-label">Total / Total a pagar</p>
+    <p id="cv-fee" class="cv-fee"></p>
+    <div id="cv-parked" class="cv-parked"></div>
+    <div id="cv-change-wrap" class="cv-change-wrap">
+      <p id="cv-change-label" class="cv-label">Change / Cambio</p>
+      <p id="cv-change" class="cv-change"></p>
+    </div>
+  </div>
+  <p id="cv-close" class="cv-close">Tap anywhere to close</p>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
