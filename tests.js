@@ -309,7 +309,7 @@ test('cents add up exactly', () =>
 console.log('\nValets: the line');
 const { valetShift, valetNext, valetSkipped, valetOwner, valetJoin, valetUnjoin, valetSend,
   valetSkip, valetToggle, valetLeave, valetChange, valetMove, valetInitials, valetClash,
-  valetLoad, ordinal, nameList } = app;
+  valetLoad, ordinal, nameList, valetTime } = app;
 const T0 = at(2026, 12, 10, 6, 0).getTime();
 const MIN = 60000;
 // The 12/10 AM paper sheet: Raymond, Jon, Moe and Kaylee signed in that order
@@ -481,6 +481,62 @@ test('a broken save loads as empty or drops the bad parts', () => {
   assert.deepStrictEqual(b.shift.line, ['MR']);
   assert.deepStrictEqual(b.shift.order, ['MR']);
   assert.strictEqual(b.sent, null);
+});
+
+console.log('\nValets: the time each car was sent for');
+const tm = (s, id) => s.v[id].times.map((x) => x ? (x - T0) / MIN : 0).join(' ');
+test('each send logs its time next to the ticket', () => {
+  let s = valetSend(sheet1210(), '896', T0 + 12 * MIN);
+  s = valetSend(s, '899', T0 + 15 * MIN);
+  assert.strictEqual(valetTime(s, 'RB', '896'), T0 + 12 * MIN);
+  assert.strictEqual(valetTime(s, 'JT', '899'), T0 + 15 * MIN);
+  assert.strictEqual(valetTime(s, 'MR', '899'), 0);
+});
+test('Change keeps the time the car was sent for', () => {
+  let s = valetSend(sheet1210(), '940', T0 + 30 * MIN);
+  s = valetChange(s, '940', 'KA', T0 + 33 * MIN);
+  assert.strictEqual(valetTime(s, 'KA', '940'), T0 + 30 * MIN);
+  assert.deepStrictEqual(s.v.RB.times, []);
+});
+test('a ticket moved on the sheet keeps its time and goes in time order', () => {
+  let s = sheet1210();
+  [['896', 0], ['899', 5], ['914', 9], ['904', 14], ['918', 20], ['931', 26], ['939', 31], ['916', 37]]
+    .forEach(([t, m]) => { s = valetToggleBack(valetSend(s, t, T0 + m * MIN)); });
+  // Kaylee: 904 (6:14), 916 (6:37). Raymond's 918 (6:20) goes between them.
+  s = valetMove(s, '918', 'KA');
+  assert.strictEqual(tix(s, 'KA'), '904 918 916');
+  assert.strictEqual(tm(s, 'KA'), '14 20 37');
+  assert.strictEqual(tix(s, 'RB'), '896');
+  assert.strictEqual(tm(s, 'RB'), '0');
+});
+test('with the same number on two rows, Change moves the one just sent', () => {
+  let s = valetSend(sheet1210(), '918', T0 + MIN); // Raymond
+  s = valetSend(s, '918', T0 + 2 * MIN); // Jon, sent anyway
+  s = valetChange(s, '918', 'MR', T0 + 3 * MIN, 'JT');
+  assert.strictEqual(tix(s, 'RB'), '918');
+  assert.strictEqual(tix(s, 'JT'), '');
+  assert.strictEqual(tix(s, 'MR'), '918');
+  assert.strictEqual(valetTime(s, 'MR', '918'), T0 + 2 * MIN);
+});
+test('on the sheet, the exact ticket tapped is the one moved', () => {
+  let s = valetSend(sheet1210(), '918', T0 + MIN);
+  s = valetSend(s, '918', T0 + 2 * MIN);
+  s = valetMove(s, '918', 'KA', 'JT', 0);
+  assert.strictEqual(tix(s, 'RB'), '918');
+  assert.strictEqual(tix(s, 'KA'), '918');
+  assert.strictEqual(valetTime(s, 'KA', '918'), T0 + 2 * MIN);
+});
+test('a sheet saved before times were logged still loads, times not known', () => {
+  const old = { shift: { start: T0, open: true, v: { RB: { name: 'Raymond', tickets: ['896', '918'], status: 'ready' } }, order: ['RB'], line: ['RB'] } };
+  const b = valetLoad(old).shift;
+  assert.deepStrictEqual(b.v.RB.times, [0, 0]);
+  const s = valetSend(b, '925', T0 + 40 * MIN);
+  assert.strictEqual(tm(s, 'RB'), '0 0 40');
+});
+test('saved times stay with their tickets when bad tickets are dropped', () => {
+  const b = valetLoad({ shift: { start: T0, v: { MR: { name: 'Moe', tickets: ['12', 'x', '5'], times: [T0, T0 + MIN, T0 + 2 * MIN] } } } });
+  assert.deepStrictEqual(b.shift.v.MR.tickets, ['12', '5']);
+  assert.deepStrictEqual(b.shift.v.MR.times, [T0, T0 + 2 * MIN]);
 });
 
 console.log(`\n${passed} passed, ${failed} failed\n`);
