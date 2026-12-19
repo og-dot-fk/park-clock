@@ -1,7 +1,7 @@
 /* Park clock service worker: caches every file so the app opens with no signal.
    To push a new version to phones, change CACHE (e.g. parkclock-v2). The phone
    picks it up on the next open and reloads once into the new version. */
-const CACHE = 'parkclock-v3';
+const CACHE = 'parkclock-v4';
 const FILES = [
   './',
   'index.html',

@@ -20,40 +20,61 @@
 
   <!-- Portrait clock -->
   <main id="clock" class="screen">
-    <button id="open-settings" class="icon-btn" aria-label="Settings">
+    <header class="bar clock-bar">
+      <button id="open-drawer" class="text-btn">Closing</button>
+      <button id="open-settings" class="icon-btn" aria-label="Settings">
       <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="12" cy="12" r="3.2"/><path d="M10.3 2.8h3.4l.5 2.4 1.7.7 2-1.4 2.4 2.4-1.4 2 .7 1.7 2.4.5v3.4l-2.4.5-.7 1.7 1.4 2-2.4 2.4-2-1.4-1.7.7-.5 2.4h-3.4l-.5-2.4-1.7-.7-2 1.4-2.4-2.4 1.4-2-.7-1.7-2.4-.5v-3.4l2.4-.5.7-1.7-1.4-2 2.4-2.4 2 1.4 1.7-.7z" stroke-linejoin="round"/></g></svg>
-    </button>
-    <button id="open-drawer" class="icon-btn" aria-label="Drawer count">
-      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><rect x="3" y="6.5" width="18" height="12" rx="2"/><circle cx="12" cy="12.5" r="2.4"/><path d="M6 9.5v6M18 9.5v6"/></g></svg>
-    </button>
+      </button>
+    </header>
     <div class="big-time" aria-live="off">
-      <span class="hh tile" data-hh>12</span>
+      <span class="hh tile" data-hh>12</span><span class="colon" aria-hidden="true">:</span><span class="mm tile" data-mm>00</span>
       <span class="ampm" data-ap></span>
-      <span class="mm tile" data-mm>00</span>
     </div>
     <p id="date" class="date"></p>
-    <ul id="rows" class="rows"></ul>
+    <!-- Price timeline: now at the top, older tickets further down -->
+    <ol id="rows" class="tl"></ol>
     <button id="to-checker" class="pill wide">Check a ticket</button>
   </main>
 
   <!-- Landscape StandBy -->
   <main id="standby" class="screen">
+    <p id="sb-date" class="sb-date"></p>
     <div class="sb-time">
       <span class="sb-hh tile" data-hh>12</span>
       <span class="ampm" data-ap></span>
       <span class="sb-mm tile" data-mm>00</span>
     </div>
     <div class="sb-bottom">
-      <ul id="sb-rows" class="sb-rows"></ul>
+      <!-- Price timeline: older tickets on the left, now on the right -->
+      <div id="sb-rows" class="sb-line" role="img">
+        <div class="sb-prices"><span data-sb-price="2"></span><span data-sb-price="1"></span><span data-sb-price="0"></span></div>
+        <div class="sb-axis" aria-hidden="true"><i></i><i></i><i></i></div>
+        <div class="sb-ticks">
+          <span class="sb-end">earlier</span>
+          <span class="sb-tick" data-sb-tick="1"></span>
+          <span class="sb-tick" data-sb-tick="0"></span>
+          <span class="sb-end">now</span>
+        </div>
+      </div>
       <button id="sb-to-checker" class="pill">Check ticket</button>
     </div>
   </main>
 
   <!-- Checker (step 2) -->
   <main id="checker" class="screen">
-    <header class="bar">
-      <button id="back-to-clock" class="text-btn">Back to clock</button>
-      <span class="bar-time" data-ap-inline></span>
+    <header class="bar ck-bar">
+      <button id="back-to-clock" class="icon-btn ck-back" aria-label="Back to clock">
+        <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <!-- Now: live clock banner. The seconds line fills each minute; amber when the ticket's price goes up soon -->
+      <span class="now-clock" data-ap-inline role="timer" aria-live="off">
+        <span class="now-meta" aria-hidden="true"><span class="now-tag"><i class="now-dot"></i>Now</span><span class="now-sep">·</span><span class="now-sub" data-now-sub></span></span>
+        <span class="now-row" aria-hidden="true">
+          <span class="now-digits"><span class="now-hh" data-bh>12</span><span class="now-colon">:</span><span class="now-mm" data-bm>00</span></span>
+          <span class="ampm now-ap" data-ap></span>
+        </span>
+        <span class="now-line" aria-hidden="true"><i></i></span>
+      </span>
     </header>
     <div class="ck-main">
       <section class="ck-entry">
@@ -61,6 +82,7 @@
         <button class="ck-time" id="ck-time" aria-label="Ticket time">
           <span id="ck-digits" class="ck-digits">–:––</span><span id="ck-ap" class="ck-ap"></span>
         </button>
+        <p id="ck-date" class="ck-date"></p>
         <div class="ck-opts">
           <button class="pill chip" id="ck-am">AM</button>
           <button class="pill chip" id="ck-pm">PM</button>
@@ -90,15 +112,19 @@
     </div>
   </main>
 
-  <!-- Drawer: count tickets at each price, see what the drawer should hold -->
+  <!-- Closing: the "Tickets Cashiered" part of the paper closing sheet -->
   <main id="drawer" class="screen">
     <div class="dr-top">
       <header class="bar">
         <button id="drawer-done" class="text-btn">Done</button>
+        <h1 class="dr-title">Closing</h1>
         <button id="drawer-clear" class="text-btn">Clear counts</button>
       </header>
-      <p class="dr-label">Should be in the drawer</p>
-      <p id="dr-total" class="dr-total">$0</p>
+      <div class="dr-stats">
+        <div><p class="dr-label">Total tickets</p><p id="dr-tickets" class="dr-stat">0</p></div>
+        <div><p class="dr-label">Total $</p><p id="dr-sales" class="dr-stat">$0.00</p></div>
+        <div class="dr-drawer"><p class="dr-label">Should be in the drawer</p><p id="dr-total" class="dr-stat">$0.00</p></div>
+      </div>
       <p id="dr-sub" class="dr-sub"></p>
     </div>
     <div id="drawer-body"></div>
@@ -111,7 +137,7 @@
     </header>
     <h1 class="settings-title">Settings</h1>
     <div id="settings-body"></div>
-    <p class="st-footer">Park clock version 3. Settings stay on this phone and are never sent anywhere.</p>
+    <p class="st-footer">Park clock version 4. Settings stay on this phone and are never sent anywhere.</p>
   </main>
 
 </div>

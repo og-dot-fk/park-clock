@@ -102,25 +102,21 @@ body[data-view="settings"] #settings { display: block; overflow-y: auto; }
 /* ---------- Portrait clock ---------- */
 
 #clock { flex-direction: column; position: relative; }
-#open-settings {
-  position: absolute;
-  top: calc(var(--sat) + 6px);
-  right: calc(var(--sar) + 12px);
-}
+.clock-bar { flex: none; margin: 0 -10px; }
+/* One line: 09:25 with AM/PM stacked small on the right */
 .big-time {
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  flex: none;
+  display: flex;
   align-items: center;
-  align-content: center;
-  flex: 1 0 auto;
-  margin: 36px -8px 0;
+  justify-content: center;
+  margin-top: min(1.5vh, 10px);
   font-weight: var(--clock-weight);
-  font-size: min(34vw, 19vh);
+  font-size: min(118px, 29vw, 14.5vh);
   line-height: 1;
   letter-spacing: -0.03em;
   font-variant-numeric: tabular-nums;
 }
-.big-time .hh, .big-time .mm { text-align: center; }
+.big-time .colon { padding: 0 0.02em 0.08em; }
 .ampm {
   display: flex;
   flex-direction: column;
@@ -131,30 +127,53 @@ body[data-view="settings"] #settings { display: block; overflow-y: auto; }
   font-weight: 200;
   line-height: 1;
 }
-.big-time .ampm { font-size: min(5.5vw, 22px); letter-spacing: 0; padding: 0 2px 0.4em; }
+.big-time .ampm { font-size: min(5vw, 20px); letter-spacing: 0; margin-left: 0.3em; }
 .date {
-  color: var(--text2);
-  font-size: clamp(16px, 2vh, 19px);
-  margin: 8px 0 max(10px, 2.2vh);
-}
-.rows { flex: none; display: flex; flex-direction: column; }
-.rows li {
-  height: clamp(52px, 8.8vh, 92px);
-  display: flex;
-  align-items: center;
-  border-top: 1px solid var(--line);
-}
-.rows li:last-child { border-bottom: 1px solid var(--line); }
-.rows .price {
-  width: clamp(76px, 24vw, 93px);
   flex: none;
-  font-size: clamp(28px, min(9vw, 4.6vh), 42px);
-  font-weight: 200;
-  letter-spacing: -0.01em;
+  color: var(--text2);
+  font-size: 16px;
+  text-align: center;
+  margin: 6px 0 max(8px, 1.6vh);
 }
-.rows .when { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.rows .range { font-size: clamp(13px, min(4vw, 2vh), 18px); white-space: nowrap; }
-.rows .sub { font-size: clamp(12px, min(3.5vw, 1.7vh), 15px); color: var(--text2); }
+
+/* Vertical price timeline: 3 columns, the line down the center */
+:root { --tl-line: #48484A; }
+:root.daylight { --tl-line: #C7C7CC; }
+:root.dim { --tl-line: #3A3A3C; }
+.tl { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; list-style: none; }
+.tl > li { display: grid; grid-template-columns: 1fr 40px 1fr; align-items: center; }
+.tl-l { text-align: right; white-space: nowrap; }
+.tl-r { text-align: left; white-space: nowrap; }
+.tl-mid { position: relative; align-self: stretch; }
+.tl-mid::before {               /* the 2px line, centered */
+  content: ''; position: absolute; left: 19px; width: 2px; top: 0; bottom: 0; background: var(--tl-line);
+}
+.tl-span { flex: 1 1 0; min-height: 52px; }
+.tl-span .price { font-size: 44px; font-weight: 200; line-height: 1; letter-spacing: -0.01em; }
+.tl-note { font-size: 14px; color: var(--text2); }
+.tl-tick { flex: none; height: 40px; }
+.tl-tick .tl-mid::after {        /* 18px tick across the line */
+  content: ''; position: absolute; left: 11px; top: calc(50% - 1px); width: 18px; height: 2px; background: var(--tl-line);
+}
+.tl-tick .tl-l { font-size: 30px; font-weight: 300; line-height: 1; font-variant-numeric: tabular-nums; }
+.tl-tick .tl-l small { font-size: 13px; margin-left: 3px; color: var(--text2); }
+.tl-tick .tl-r { font-size: 15px; color: var(--text2); }
+.tl-dot { flex: none; height: 26px; font-size: 14px; color: var(--text2); }
+.tl-dot .tl-mid::after {         /* the dots at both ends */
+  content: ''; position: absolute; left: 15px; top: calc(50% - 5px); width: 10px; height: 10px; border-radius: 50%; background: var(--text2);
+}
+.tl-top .tl-mid::before { top: 50%; }      /* the line stops at the dots */
+.tl-end .tl-mid::before { bottom: 50%; }
+.tl > li > .tl-l { padding-right: 2px; }
+.tl > li > .tl-r { padding-left: 2px; }
+/* Short phones: keep everything on screen */
+@media (max-height: 700px) {
+  .tl-span { min-height: 34px; }
+  .tl-span .price { font-size: 36px; }
+  .tl-tick { height: 32px; }
+  .tl-tick .tl-l { font-size: 26px; }
+  .tl-dot { height: 22px; }
+}
 #to-checker { margin-top: max(16px, 3.4vh); flex: none; }
 
 /* ---------- Landscape StandBy ---------- */
@@ -166,7 +185,7 @@ body[data-view="settings"] #settings { display: block; overflow-y: auto; }
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
   font-weight: var(--clock-weight);
-  font-size: min(66vh, 29vw);
+  font-size: min(60vh, 26.4vw); /* about 9% under the old 66vh / 29vw */
   line-height: 1;
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
@@ -181,10 +200,27 @@ body[data-view="settings"] #settings { display: block; overflow-y: auto; }
   border-top: 1px solid var(--line);
   padding-top: min(4vh, 18px);
 }
-.sb-rows { flex: 1; display: flex; gap: min(5vw, 44px); min-width: 0; }
-.sb-rows li { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.sb-rows .price { font-size: min(10vh, 40px); font-weight: 200; line-height: 1.05; }
-.sb-rows .sub { font-size: 13px; color: var(--text2); white-space: nowrap; }
+/* Date, top left */
+.sb-date { flex: none; font-size: 18px; font-weight: 400; color: var(--text2); line-height: 1.2; }
+/* Price timeline: 3 equal parts, ticks at both divisions and the right end */
+.sb-line { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.sb-prices { display: grid; grid-template-columns: repeat(3, 1fr); text-align: center; }
+.sb-prices span { font-size: min(10vh, 40px); font-weight: 200; line-height: 1.05; font-variant-numeric: tabular-nums; }
+.sb-axis { position: relative; height: 1px; background: var(--text2); margin: min(2vh, 8px) 0 0; }
+.sb-axis i { position: absolute; top: -5px; width: 1px; height: 11px; background: var(--text2); }
+.sb-axis i:nth-child(1) { left: calc(100% / 3); }
+.sb-axis i:nth-child(2) { left: calc(200% / 3); }
+.sb-axis i:nth-child(3) { right: 0; }
+.sb-ticks { position: relative; height: calc(min(6.5vh, 26px) * 1.25 + min(1.5vh, 6px)); }
+.sb-ticks > span { position: absolute; top: min(1.5vh, 6px); white-space: nowrap; }
+.sb-end { font-size: 13px; color: var(--text3); }
+.sb-ticks > .sb-end:first-child { left: 0; }
+.sb-ticks > .sb-end:last-child { right: 0; }
+.sb-tick { font-size: min(6.5vh, 26px); font-weight: 300; line-height: 1.25; font-variant-numeric: tabular-nums; transform: translateX(-50%); }
+.sb-tick small { font-size: 13px; margin-left: 3px; }
+.sb-tick[data-sb-tick="1"] { left: calc(100% / 3); }
+.sb-tick[data-sb-tick="0"] { left: calc(200% / 3); }
+.sb-tick > span { display: inline-block; }
 #sb-to-checker { flex: none; min-height: 50px; }
 
 @media (orientation: landscape) {
@@ -206,6 +242,63 @@ body[data-view="settings"] #settings { display: block; overflow-y: auto; }
   margin-top: 8px;
 }
 .bar-time { color: var(--text2); font-size: 16px; }
+/* Now banner (checker, upright): NOW · date above big thin digits, seconds line
+   across the full width, ‹ back arrow on the left */
+#checker { --nowdig: clamp(38px, calc(6.4 * var(--uh)), 60px); }
+.ck-bar { position: relative; display: block; margin-top: 0; min-height: 0; }
+.ck-back { position: absolute; left: -12px; top: calc(50% - 26px); z-index: 1; }
+.now-clock {
+  --now-accent: var(--text2);
+  width: 100%; display: flex; flex-direction: column; align-items: center; gap: 3px;
+  color: var(--text); padding-top: 2px;
+}
+.now-clock.soon { --now-accent: var(--age2); }
+.now-meta { display: flex; align-items: center; gap: 6px; line-height: 1; height: 14px; }
+.now-tag {
+  display: flex; align-items: center; gap: 5px;
+  font-size: 11px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text2);
+}
+.now-sep { color: var(--text3); font-size: 13px; }
+.now-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--now-accent); }
+.now-sub { font-size: 13px; color: var(--text2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.now-clock.soon .now-sub { color: var(--now-accent); font-weight: 500; }
+.now-row { display: flex; align-items: center; }
+.now-digits {
+  display: flex; align-items: center;
+  font-size: var(--nowdig);
+  font-weight: 200; line-height: 1; letter-spacing: -0.025em; font-variant-numeric: tabular-nums;
+}
+.now-hh, .now-mm { display: flex; }
+.now-colon { padding: 0 0.03em 0.08em; }
+.now-ap { font-size: clamp(11px, calc(var(--nowdig) * 0.22), 14px); font-weight: 300; gap: 0.2em; margin-left: 0.3em; letter-spacing: 0; }
+/* Seconds line: a hairline track across the screen that fills over each minute */
+.now-line { position: relative; align-self: stretch; height: 2px; margin-top: 5px; border-radius: 1px; background: var(--line); overflow: hidden; }
+.now-line i { position: absolute; inset: 0; background: var(--now-accent); transform-origin: left center; transform: scaleX(0); }
+:root:not(.motion) .now-line i { display: none; }
+/* Live dot breathes; faster when the price is about to go up */
+:root.motion .now-dot { animation: now-pulse 2.4s ease-in-out infinite; }
+:root.motion .now-clock.soon .now-dot { animation-duration: 1s; }
+@keyframes now-pulse { 50% { opacity: 0.25; transform: scale(0.7); } }
+/* Short phones (under 700px tall): one row, NOW and date beside the digits,
+   about as tall as the old bar, so the keypad keeps its size */
+@media (orientation: portrait) and (max-height: 700px) {
+  #checker { --nowdig: clamp(34px, calc(6.2 * var(--uh)), 42px);
+    --keysize: clamp(44px, min(calc(18 * var(--uh) - 73px), 21vw), 88px); }
+  .now-clock { flex-direction: row; flex-wrap: wrap; justify-content: center; column-gap: 10px; row-gap: 0; }
+  .now-meta { flex-direction: column; align-items: flex-end; gap: 4px; height: auto; }
+  .now-sep { display: none; }
+  .now-line { flex: 0 0 100%; }
+}
+/* Sideways checker: no room for a banner, so a compact clock on the right of the bar */
+@media (orientation: landscape) {
+  body[data-ls-checker] #checker { --nowdig: clamp(30px, calc(8.5 * var(--uh)), 40px); }
+  body[data-ls-checker] .ck-bar { display: flex; align-items: center; justify-content: space-between; min-height: 44px; }
+  body[data-ls-checker] .ck-back { position: static; margin-left: -12px; }
+  body[data-ls-checker] .now-clock { position: relative; width: auto; flex-direction: row; gap: 10px; padding: 0 0 6px; }
+  body[data-ls-checker] .now-meta { flex-direction: column; align-items: flex-end; gap: 4px; height: auto; }
+  body[data-ls-checker] .now-sep { display: none; }
+  body[data-ls-checker] .now-line { position: absolute; left: 0; right: 0; bottom: 0; margin: 0; }
+}
 #checker { flex-direction: column; }
 .settings-title { font-size: 40px; font-weight: 400; margin: 8px 0 12px; }
 
@@ -214,7 +307,9 @@ body[data-view="settings"] #settings { display: block; overflow-y: auto; }
 /* --uh: 1% of the usable height (screen minus notch and home bar) */
 
 /* Keys take the height left after the fixed parts of the checker */
-#checker { --keysize: clamp(44px, min(calc(18 * var(--uh) - 66px), 21vw), 88px); }
+/* 73px: room for the ticket date line. The Now banner is about (digits + 29px)
+   tall where the old bar took 52px; the 4 key rows share the difference. */
+#checker { --keysize: clamp(44px, min(calc(18 * var(--uh) - 73px - (var(--nowdig) - 19px) / 4), 21vw), 88px); }
 .ck-main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .ck-entry { display: flex; flex-direction: column; }
 .ck-label { color: var(--text2); font-size: clamp(15px, calc(1.8 * var(--uh)), 17px); margin-top: max(8px, calc(2 * var(--uh))); min-height: 20px; }
@@ -242,7 +337,7 @@ body[data-view="settings"] #settings { display: block; overflow-y: auto; }
   min-height: clamp(72px, calc(13 * var(--uh)), 112px);
 }
 .ck-info { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.ck-parked { font-size: clamp(16px, calc(2 * var(--uh)), 19px); color: var(--text2); }
+.ck-parked { font-size: clamp(13px, min(calc(2 * var(--uh)), 3.9vw), 19px); color: var(--text2); white-space: nowrap; }
 .ck-next { font-size: clamp(14px, calc(1.75 * var(--uh)), 17px); color: var(--text3); }
 .ck-next.warn { color: var(--text); }
 .ck-fee {
@@ -489,8 +584,8 @@ input, textarea { user-select: text; -webkit-user-select: text; font: inherit; }
   background: var(--bg);
 }
 :root.cards .dg > i.flap { background: var(--tile); }
-:root.cards .big-time { font-size: min(28vw, 17vh); gap: 0 2vw; margin-left: 0; margin-right: 0; }
-:root.cards .sb-time { font-size: min(56vh, 24vw); gap: 0 2vw; }
+:root.cards .big-time { font-size: min(96px, 22vw, 12vh); gap: 0 1.2vw; }
+:root.cards .sb-time { font-size: min(51vh, 21.8vw); gap: 0 2vw; }
 
 /* Settings: style picker and its preview */
 .seg.anim-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; }
@@ -603,7 +698,6 @@ input, textarea { user-select: text; -webkit-user-select: text; font: inherit; }
 :root.motion .key:active, :root.motion .pill:active { transform: scale(.9); transition-duration: .06s; }
 
 /* ---------- Drawer ---------- */
-#open-drawer { position: absolute; top: calc(var(--sat) + 6px); left: calc(var(--sal) + 12px); }
 body[data-view="drawer"] #drawer { display: block; overflow-y: auto; -webkit-overflow-scrolling: touch; padding-bottom: calc(var(--sab) + 32px); }
 /* The total stays at the top while scrolling the list */
 .dr-top {
@@ -648,3 +742,52 @@ body[data-view="drawer"] #drawer { display: block; overflow-y: auto; -webkit-ove
 /* Validation / Handicap rows: price with a small label under it */
 .dr-tag { flex-direction: column; align-items: flex-start; gap: 0; line-height: 1.1; }
 .dr-tag small { font-size: 13px; color: var(--text2); font-weight: 400; }
+
+/* Ticket date under the entry time */
+.ck-date { font-size: 18px; font-weight: 400; color: var(--text); margin: 0 0 4px; min-height: 22px; }
+.cv-since { color: var(--text); }
+#ck-day { min-width: 92px; font-variant-numeric: tabular-nums; }
+
+/* Ticket date color code: how many days back the ticket is */
+:root {
+  --age1: #FFD60A; --age2: #FF9F0A; --age3: #FF453A;
+  --age4: #FF6482; --age5: #BF5AF2; --age6: #64D2FF;
+}
+:root.daylight {
+  --age1: #9A6B00; --age2: #C24E00; --age3: #D70015;
+  --age4: #C8174F; --age5: #8944AB; --age6: #0071A4;
+}
+[data-age="1"] { --age: var(--age1); }
+[data-age="2"] { --age: var(--age2); }
+[data-age="3"] { --age: var(--age3); }
+[data-age="4"] { --age: var(--age4); }
+[data-age="5"] { --age: var(--age5); }
+[data-age="6"] { --age: var(--age6); }
+.ck-date:not([data-age="0"]) { color: var(--age); }
+#ck-day:not([data-age="0"]) { color: var(--age); border-color: var(--age); }
+
+/* ---------- Closing ---------- */
+.dr-title { font-size: 17px; font-weight: 600; }
+.dr-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 4px; }
+.dr-stat {
+  font-size: 36px; font-weight: 200; line-height: 1.1;
+  letter-spacing: -0.01em; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.dr-drawer { margin-top: 6px; }
+.dr-label { margin-top: 0; font-size: 13px; }
+/* Each row: name and note; then − box + and the row's Total $ */
+.cl-row { flex-wrap: wrap; row-gap: 4px; padding-top: 10px; padding-bottom: 10px; }
+.cl-name { flex: 1 1 150px; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.cl-title { display: flex; align-items: center; gap: 4px; font-size: 17px; }
+.cl-row .dr-step { flex: none; }
+.cl-row .dr-count { height: 44px; width: 64px; }
+.cl-row .dr-line { flex: 1 0 84px; text-align: right; font-size: 17px; color: var(--text); }
+.cl-row .dr-line.zero { color: var(--text3); }
+.cl-toggle { color: var(--text2); font-size: 15px; }
+.dr-drawer { grid-column: 1 / -1; margin-top: 0; }
+@media (min-width: 520px) {
+  .dr-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .dr-drawer { grid-column: auto; }
+}
+/* Sideways: the long "Since …" date lines wrap instead of running off the edge */
+@media (orientation: landscape) { .cv-parked .cv-since { white-space: normal; text-wrap: balance; } }

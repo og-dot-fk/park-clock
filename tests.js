@@ -5,7 +5,8 @@ process.env.TZ = 'America/New_York';
 const assert = require('assert');
 const app = require('./app.js');
 const { fee, resolveEntry, nextIncrease, change, minutesParked, windows,
-  formatWhen, paidOptions, DEFAULT_RATES, validateRates,
+  formatWhen, paidOptions, DEFAULT_RATES, validateRates, formatDuration,
+  formatTicketDate, formatLongDate, formatSince,
   encodeSettings, decodeSettings, DEFAULT_SETTINGS } = app;
 
 let passed = 0, failed = 0;
@@ -97,10 +98,67 @@ test('AM override keeps today when in the past', () => {
   assert.strictEqual(hm(e.date), '1:35 AM');
   assert.ok(sameDay(e.date, t517));
 });
-test('day button moves back whole days, keeping AM/PM', () => {
+test('date set 2 days back: 135 = 1:35 PM on that date (most recent past moment)', () => {
   const e = resolveEntry('135', t517, null, 2);
   assert.strictEqual(hm(e.date), '1:35 PM');
   assert.strictEqual(e.date.getDate(), 15);
+});
+
+console.log('\nTicket dates (day button picks the date)');
+const fri850 = at(2026, 12, 18, 8, 50); // Friday, December 18, 8:50 AM
+test('240 PM dated 12/15, checked Fri 12/18 8:50 AM: Tuesday December 15, 2 days 18 h 10 min, $39', () => {
+  const e = resolveEntry('240', fri850, 'PM', 3);
+  assert.strictEqual(e.date.getTime(), at(2026, 12, 15, 14, 40).getTime());
+  assert.strictEqual(formatLongDate(e.date, fri850), 'Tuesday, December 15');
+  const mins = minutesParked(e.date, fri850);
+  assert.strictEqual(formatDuration(mins), '2 days 18 h 10 min');
+  assert.strictEqual(fee(mins, R), 39);
+});
+test('the same ticket at 240 AM gives $52', () => {
+  const e = resolveEntry('240', fri850, 'AM', 3);
+  assert.strictEqual(e.date.getTime(), at(2026, 12, 15, 2, 40).getTime());
+  assert.strictEqual(fee(minutesParked(e.date, fri850), R), 52);
+});
+test('240 with smart AM/PM at 9:07 AM today = 2:40 AM today', () => {
+  const now = at(2026, 12, 18, 9, 7);
+  const e = resolveEntry('240', now, null, 0);
+  assert.strictEqual(e.date.getTime(), at(2026, 12, 18, 2, 40).getTime());
+  assert.strictEqual(e.daysAgo, 0);
+});
+test('older date, smart AM/PM: the latest moment that day (240 on 12/15 = 2:40 PM)', () => {
+  const e = resolveEntry('240', fri850, null, 3);
+  assert.strictEqual(e.date.getTime(), at(2026, 12, 15, 14, 40).getTime());
+});
+test('today with a time later than now moves back to yesterday', () => {
+  const e = resolveEntry('900', fri850, 'PM', 0);
+  assert.strictEqual(e.date.getTime(), at(2026, 12, 17, 21, 0).getTime());
+  assert.strictEqual(e.daysAgo, 1);
+});
+test('an older date never moves, even for a late time', () => {
+  const e = resolveEntry('1159', fri850, 'PM', 1);
+  assert.strictEqual(e.date.getTime(), at(2026, 12, 17, 23, 59).getTime());
+});
+test('day button label is the paper-ticket date', () => {
+  assert.strictEqual(formatTicketDate(fri850), 'Fri 12/18');
+  assert.strictEqual(formatTicketDate(at(2026, 12, 17, 9, 0)), 'Thu 12/17');
+  assert.strictEqual(formatTicketDate(at(2026, 12, 15, 9, 0)), 'Tue 12/15');
+});
+test('full date line: "Today, Friday, December 18" or just the date', () => {
+  assert.strictEqual(formatLongDate(at(2026, 12, 18, 2, 40), fri850), 'Today, Friday, December 18');
+  assert.strictEqual(formatLongDate(at(2026, 12, 17, 21, 0), fri850), 'Thursday, December 17');
+});
+test('customer "since" line in English and Spanish', () => {
+  const d = at(2026, 12, 15, 14, 40);
+  assert.strictEqual(formatSince(d, 'en'), 'Since Tuesday, December 15, 2:40 PM');
+  assert.strictEqual(formatSince(d, 'es'), 'Desde el martes 15 de diciembre, 2:40 PM');
+});
+test('time parked: "1 day", days in Spanish, no "0 h"', () => {
+  assert.strictEqual(formatDuration(24 * 60 + 3 * 60 + 5), '1 day 3 h 5 min');
+  assert.strictEqual(formatDuration(2 * 1440 + 18), '2 days 18 min');
+  assert.strictEqual(formatDuration(45), '45 min');
+  assert.strictEqual(formatDuration(3 * 60 + 42), '3 h 42 min');
+  assert.strictEqual(formatDuration(1440 + 60, 'es'), '1 día 1 h 0 min');
+  assert.strictEqual(formatDuration(2 * 1440 + 18 * 60 + 10, 'es'), '2 días 18 h 10 min');
 });
 test('hour above 12 or minutes above 59 is invalid', () => {
   assert.strictEqual(resolveEntry('13', t517, null, 0).valid, false);
@@ -197,32 +255,54 @@ test('new settings default to Slide, plain face, motion on', () => {
   assert.strictEqual(DEFAULT_SETTINGS.motion, true);
 });
 
-/* ---- Drawer ---- */
-const { drawerPrices, drawerRows, drawerTotal } = app;
-test('drawer prices come from the rates, plus 2- and 3-day prices', () =>
-  assert.deepStrictEqual(drawerPrices(DEFAULT_RATES, []), [9, 11, 13, 26, 39]));
-test('added prices join the list in order, without repeats', () =>
-  assert.deepStrictEqual(drawerPrices(DEFAULT_RATES, [5, 13, 20]), [5, 9, 11, 13, 20, 26, 39]));
-test('drawer rows start with Validation 1, 2 and 3 days ($5 a day) and Handicap, then each price', () => {
-  const rows = drawerRows(DEFAULT_RATES, []);
-  assert.deepStrictEqual(rows.map((r) => r.key), ['val', 'val2', 'val3', 'hc', '9', '11', '13', '26', '39']);
-  assert.deepStrictEqual(rows.slice(0, 4).map((r) => r.price), [5, 10, 15, 5]);
+/* ---- Closing (Tickets Cashiered) ---- */
+console.log('\nClosing');
+const { drawerRows, drawerTotal, migrateDrawerCounts } = app;
+const CR = drawerRows(DEFAULT_RATES, []);
+const row = (k) => CR.find((r) => r.key === k);
+test('rows follow the closing sheet, groups in order, cheapest first', () => {
+  assert.deepStrictEqual(CR.map((r) => r.key), ['sc', 'grace', 'pink', 't1', 't2', 't3',
+    'd2', 'd3', 'd4', 'd5', 'd6', 'd7', 'hc', 'hc2', 'hc3', 'hc4', 'hc5', 'hc6', 'cmf', 'void']);
+  assert.deepStrictEqual(CR.filter((r) => r.group === 'day').map((r) => r.price), [0, 0, 5, 9, 11, 13]);
+  assert.deepStrictEqual(['d2', 'd3', 'd4', 'd5', 'd6', 'd7'].map((k) => row(k).price), [26, 39, 52, 65, 78, 91]);
+  assert.deepStrictEqual(['hc', 'hc2', 'hc3', 'hc4', 'hc5', 'hc6'].map((k) => row(k).price), [5, 10, 15, 20, 25, 30]);
+  assert.strictEqual(row('cmf').price, null);
+  assert.strictEqual(row('void').price, 0);
 });
-test('drawer total: validation 2 × 1 day + 1 × 2 days, 1 handicap, 10 × $9, 3 × $13, 2 × $26 = $206', () => {
-  const t = drawerTotal(drawerRows(DEFAULT_RATES, []), { val: 2, val2: 1, hc: 1, 9: 10, 13: 3, 26: 2 }, 0);
-  assert.strictEqual(t.tickets, 19);
-  assert.strictEqual(t.sales, 206);
-  assert.strictEqual(t.total, 206);
+test('hidden rows: 3–7 days, HC 2–6 days, and the Other group', () => {
+  assert.deepStrictEqual(CR.filter((r) => r.hidden).map((r) => r.key),
+    ['d3', 'd4', 'd5', 'd6', 'd7', 'hc2', 'hc3', 'hc4', 'hc5', 'hc6', 'cmf', 'void']);
 });
-test('starting cash is added to the total', () =>
-  assert.strictEqual(drawerTotal(drawerRows(DEFAULT_RATES, []), { 9: 2 }, 100).total, 118));
+test('closing sheet: 1 comp, 1 grace, 3 pink, 14 × $9, 9 × $11, 22 × $13, 1 × $26, 2 handicap = 53 tickets, $562.00', () => {
+  const t = drawerTotal(CR, { sc: 1, grace: 1, pink: 3, t1: 14, t2: 9, t3: 22, d2: 1, hc: 2 }, 0);
+  assert.strictEqual(t.tickets, 53);
+  assert.strictEqual(t.sales, 562);
+  assert.strictEqual(t.total, 562);
+});
+test("Children's Med Fund counts as a ticket but adds no money", () => {
+  const t = drawerTotal(CR, { cmf: 2, void: 1, t1: 1 }, 0);
+  assert.strictEqual(t.tickets, 4);
+  assert.strictEqual(t.sales, 9);
+});
+test('starting cash is added to the drawer total', () =>
+  assert.strictEqual(drawerTotal(CR, { t1: 2 }, 100).total, 118));
 test('empty, negative or broken counts count as zero', () => {
-  const t = drawerTotal(drawerRows(DEFAULT_RATES, []), { 9: '', 11: -3, 13: 'abc', 26: 1, hc: 'x' }, '');
+  const t = drawerTotal(CR, { t1: '', t2: -3, t3: 'abc', d2: 1, hc: 'x' }, '');
   assert.strictEqual(t.tickets, 1);
   assert.strictEqual(t.total, 26);
 });
-test('counts for prices no longer on the list are left out', () =>
-  assert.strictEqual(drawerTotal(drawerRows(DEFAULT_RATES, []), { 9: 1, 17: 5 }, 0).total, 9));
+test('saved counts from the old Drawer move to the new rows', () => {
+  const old = { val: 3, val2: 1, val3: 2, hc: 4, 9: 10, 11: 2, 13: 5, 26: 1, 39: 2, 20: 7 };
+  assert.deepStrictEqual(migrateDrawerCounts(old, DEFAULT_RATES),
+    { pink: 3, hc2: 1, hc3: 2, hc: 4, t1: 10, t2: 2, t3: 5, d2: 1, d3: 2, 20: 7 });
+});
+test('counts already on the new rows are left alone', () =>
+  assert.deepStrictEqual(migrateDrawerCounts({ pink: 2, t1: 5 }, DEFAULT_RATES), { pink: 2, t1: 5 }));
+test('added prices still count, under Other', () => {
+  const rows = drawerRows(DEFAULT_RATES, [20]);
+  assert.strictEqual(rows.find((r) => r.key === '20').group, 'other');
+  assert.strictEqual(drawerTotal(rows, { 20: 2 }, 0).sales, 40);
+});
 test('cents add up exactly', () =>
   assert.strictEqual(drawerTotal(drawerRows(DEFAULT_RATES, [2.5, 0.1]), { '2.5': 3, '0.1': 3 }, 0.2).total, 8));
 

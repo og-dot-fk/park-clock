@@ -64,7 +64,9 @@ function atClock(base, daysBack, h24, m) {
 // Turn typed digits into an entry moment.
 // digits: '9' = 9:00, '135' = 1:35, '1135' = 11:35.
 // ampm: null = smart (most recent past moment), 'AM' or 'PM' = forced.
-// dayOffset: extra whole days back (the day button).
+// dayOffset: the ticket's date, as calendar days before today (the day
+// button; 0 = today). The time is placed on that date; only a time later than
+// now on today's date moves back to yesterday.
 // Returns null for no digits, { valid:false } for a bad time, else
 // { valid, date, ampm, daysAgo, hour, minute }.
 function resolveEntry(digits, now, ampm, dayOffset) {
@@ -76,15 +78,11 @@ function resolveEntry(digits, now, ampm, dayOffset) {
   if (h < 1 || h > 12 || m > 59) return { valid: false, hour: h, minute: m };
   const h12 = h % 12;
   const options = ampm === 'AM' ? [h12] : ampm === 'PM' ? [h12 + 12] : [h12, h12 + 12];
-  let best = null;
-  for (let back = 0; back <= 1; back++) {
-    for (const h24 of options) {
-      const c = atClock(now, back, h24, m);
-      if (c <= now && (!best || c > best)) best = c;
-    }
-  }
   const off = Math.max(0, dayOffset | 0);
-  const date = off ? atClock(best, off, best.getHours(), m) : best;
+  // Latest past moment on the chosen date; none (today, time still ahead) = yesterday
+  const latest = (back) => options.map((h24) => atClock(now, back, h24, m))
+    .filter((c) => c <= now).sort((a, b) => b - a)[0];
+  const date = latest(off) || latest(off + 1);
   return {
     valid: true, date, hour: h, minute: m,
     ampm: date.getHours() >= 12 ? 'PM' : 'AM',
@@ -151,9 +149,35 @@ function formatWhen(d, now, lower) {
   return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + t;
 }
 
-function formatDuration(min) {
+// "2 days 18 h 10 min", "1 day 3 h 5 min", "2 days 18 min", "45 min".
+// lang 'es': "2 días 18 h 10 min".
+function formatDuration(min, lang) {
   const d = Math.floor(min / DAY_MIN), h = Math.floor((min % DAY_MIN) / 60), m = min % 60;
-  return (d ? d + ' d ' : '') + h + ' h ' + m + ' min';
+  const day = lang === 'es' ? (d === 1 ? ' día' : ' días') : (d === 1 ? ' day' : ' days');
+  return (d ? d + day + ' ' : '') + (h ? h + ' h ' : '') + m + ' min';
+}
+
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
+  'September', 'October', 'November', 'December'];
+const WEEKDAYS_ES = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+const MONTHS_ES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto',
+  'septiembre', 'octubre', 'noviembre', 'diciembre'];
+
+// Day button, paper-ticket style: "Fri 12/18"
+function formatTicketDate(d) {
+  return WEEKDAYS[d.getDay()].slice(0, 3) + ' ' + (d.getMonth() + 1) + '/' + d.getDate();
+}
+// Line under the entry time: "Today, Friday, December 18" or "Tuesday, December 15"
+function formatLongDate(d, now) {
+  const s = WEEKDAYS[d.getDay()] + ', ' + MONTHS[d.getMonth()] + ' ' + d.getDate();
+  return daysBetween(d, now) === 0 ? 'Today, ' + s : s;
+}
+// Customer view, tickets not from today
+function formatSince(d, lang) {
+  return lang === 'es'
+    ? 'Desde el ' + WEEKDAYS_ES[d.getDay()] + ' ' + d.getDate() + ' de ' + MONTHS_ES[d.getMonth()] + ', ' + formatTime(d)
+    : 'Since ' + WEEKDAYS[d.getDay()] + ', ' + MONTHS[d.getMonth()] + ' ' + d.getDate() + ', ' + formatTime(d);
 }
 
 function hoursLabel(min) {
@@ -247,17 +271,49 @@ function drawerPrices(rates, extras) {
   return [...new Set(all.map(Number).filter((p) => isFinite(p) && p > 0))].sort((a, b) => a - b);
 }
 
-// Rows to count: Validation ($5 a day, so 1, 2 and 3 days like $13/$26/$39)
-// and Handicap ($5) first, then each price. key is where the count is saved.
-const DRAWER_SPECIAL = [
-  { key: 'val', label: 'Validation', sub: '1 day', price: 5 },
-  { key: 'val2', label: 'Validation', sub: '2 days', price: 10 },
-  { key: 'val3', label: 'Validation', sub: '3 days', price: 15 },
-  { key: 'hc', label: 'Handicap', sub: 'Handicap', price: 5 },
-];
+// Closing sheet, "Tickets Cashiered". Each row: key (where its count is
+// saved), group, name, note, price ($; null = count only, no money yet),
+// hidden (behind its group's "Show …" toggle).
 function drawerRows(rates, extras) {
-  return DRAWER_SPECIAL.map((r) => Object.assign({}, r))
-    .concat(drawerPrices(rates, extras).map((p) => ({ key: String(p), price: p })));
+  const t = rates.tiers, last = t[t.length - 1].price;
+  const $2 = (n) => '$' + n.toFixed(2);
+  const rows = [
+    { key: 'sc', group: 'day', name: 'Security comp', note: 'No charge', price: 0 },
+    { key: 'grace', group: 'day', name: 'Grace', note: 'Cohen only', price: 0 },
+    { key: 'pink', group: 'day', name: 'Pink sticker', note: '$5 flat', price: 5 },
+  ];
+  t.forEach((tier, i) => rows.push({ key: 't' + (i + 1), group: 'day', name: $2(tier.price),
+    note: i === t.length - 1 ? 'Daily rate' : 'Up to ' + hoursLabel(tier.max), price: tier.price }));
+  for (let d = 2; d <= 7; d++) {
+    const price = last + (d - 1) * rates.day;
+    rows.push({ key: 'd' + d, group: 'multi', name: d + ' days', note: $2(price), price, hidden: d > 2 });
+  }
+  rows.push({ key: 'hc', group: 'hc', name: 'Handicap', note: '$5.00', price: 5 });
+  for (let d = 2; d <= 6; d++) {
+    rows.push({ key: 'hc' + d, group: 'hc', name: 'HC or Pink ' + d + ' days', note: $2(5 * d), price: 5 * d, hidden: true });
+  }
+  rows.push({ key: 'cmf', group: 'other', name: 'Children\u2019s Med Fund', note: 'Rate not known yet: count only', price: null, hidden: true });
+  rows.push({ key: 'void', group: 'other', name: 'Void', note: 'Needs signature and explanation', price: 0, hidden: true });
+  [...new Set((extras || []).map(Number))].filter((p) => p > 0).sort((a, b) => a - b)
+    .forEach((p) => rows.push({ key: String(p), group: 'other', name: $2(p), note: 'Added price', price: p, hidden: true, extra: true }));
+  return rows;
+}
+
+// Old Drawer keys -> Closing keys, so saved counts carry over. Old price rows
+// were saved under the price itself ("9", "26" …); Validation rows under val*.
+function migrateDrawerCounts(counts, rates) {
+  const out = Object.assign({}, counts);
+  const t = rates.tiers, last = t[t.length - 1].price;
+  const map = { val: 'pink', val2: 'hc2', val3: 'hc3' };
+  t.forEach((tier, i) => { map[String(tier.price)] = 't' + (i + 1); });
+  map[String(last + rates.day)] = 'd2';
+  map[String(last + 2 * rates.day)] = 'd3';
+  Object.keys(map).forEach((oldKey) => {
+    if (out[oldKey] == null) return;
+    if (out[map[oldKey]] == null) out[map[oldKey]] = out[oldKey];
+    delete out[oldKey];
+  });
+  return out;
 }
 
 // counts: { row key: how many }. Works in cents so totals are exact.
@@ -267,7 +323,7 @@ function drawerTotal(rows, counts, start) {
   rows.forEach((r) => {
     const c = n((counts || {})[r.key]);
     tickets += c;
-    cents += Math.round(r.price * 100) * c;
+    if (r.price != null) cents += Math.round(r.price * 100) * c; // null: count only
   });
   const s = Number(start);
   const startCents = isFinite(s) && s > 0 ? Math.round(s * 100) : 0;
@@ -282,9 +338,10 @@ function inNightWindow(now, start, end) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     fee, resolveEntry, nextIncrease, change, minutesParked, windows, formatWhen,
-    formatTime, formatDuration, paidOptions, tierLabels, validateRates,
+    formatTime, formatDuration, formatTicketDate, formatLongDate, formatSince,
+    paidOptions, tierLabels, validateRates,
     encodeSettings, decodeSettings, inNightWindow, DEFAULT_RATES, DEFAULT_SETTINGS,
-    drawerPrices, drawerRows, drawerTotal,
+    drawerPrices, drawerRows, drawerTotal, migrateDrawerCounts,
   };
 }
 
@@ -514,27 +571,74 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
     document.querySelectorAll('[data-ap]').forEach((el) => {
       el.innerHTML = '<span>' + ap[0] + '</span><span>' + ap[1] + '</span>';
     });
-    document.querySelectorAll('[data-ap-inline]').forEach((el) => { el.textContent = formatTime(now); });
+    // "Now" clock in the checker's top bar: same digit animation as the big clock
+    document.querySelectorAll('[data-ap-inline]').forEach((el) => {
+      const animate = shown(el);
+      const n = setDigits(el.querySelector('[data-bh]'), hh, Object.assign({ animate }, o));
+      setDigits(el.querySelector('[data-bm]'), mm, Object.assign({ animate, delay: n * 70 }, o));
+    });
+    syncNowClock();
     $('#date').textContent = now.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
+    $('#sb-date').textContent = $('#date').textContent;
 
     const w = windows(now, settings.rates);
-    const labels = tierLabels(settings.rates);
-    $('#rows').innerHTML = w.map((win, i) => {
-      const range = i === 0
-        ? formatWhen(win.from, now) + ' – now'
-        : formatWhen(win.from, now) + ' – ' + formatWhen(win.to, now);
-      return '<li><span class="price">$' + win.fee + '</span><span class="when"><span class="range">' +
-        range + '</span><span class="sub">' + labels[i] + '</span></span></li>';
-    }).join('');
+    // Timeline, top to bottom: now • $9 | tick | $11 | tick | $13 | tick | $26 | tick | $39 • earlier.
+    // Each tick is where the price above it ends: now − 1 h, − 2 h, − 24 h, − 48 h (from settings).
+    const labels = tierLabels(settings.rates).slice(0, 3).map((l) => l.charAt(0).toLowerCase() + l.slice(1));
+    const notes = labels.concat(['2nd day', '3rd day']);
+    const tickRow = (d) => {
+      const [hm, ap2] = formatTime(d).split(' ');
+      return '<li class="tl-tick"><span class="tl-l range">' + hm + '<small>' + ap2 + '</small></span><span class="tl-mid"></span>' +
+        '<span class="tl-r sub">' + (daysBetween(d, now) > 0 ? formatTicketDate(d) : '') + '</span></li>';
+    };
+    let html = '<li class="tl-dot tl-top"><span class="tl-l">now</span><span class="tl-mid"></span><span class="tl-r"></span></li>';
+    w.forEach((win, i) => {
+      html += '<li class="tl-span"><span class="tl-l tl-note">' + notes[i] + '</span><span class="tl-mid"></span>' +
+        '<span class="tl-r price">$' + win.fee + '</span></li>';
+      if (i < w.length - 1) html += tickRow(win.from);
+    });
+    html += '<li class="tl-dot tl-end"><span class="tl-l">earlier</span><span class="tl-mid"></span>' +
+      '<span class="tl-r">+$' + settings.rates.day + ' each extra day</span></li>';
+    $('#rows').innerHTML = html;
     rollChanged($('#rows'), prevRows);
-    $('#sb-rows').innerHTML = w.slice(0, 3).map((win, i) => {
-      const range = i === 0
-        ? 'since ' + formatWhen(win.from, now, true)
-        : formatWhen(win.from, now, true) + ' – ' + formatWhen(win.to, now, true);
-      return '<li><span class="price">$' + win.fee + '</span><span class="sub">' + range + '</span></li>';
-    }).join('');
-    rollChanged($('#sb-rows'), prevSbRows);
+    // StandBy timeline: $13 | $11 | $9 left to right. The ticks are where the
+    // $11 window starts (now − 2 h) and where the $9 window starts (now − 1 h).
+    const sb = $('#sb-rows');
+    const sbAnimate = settings.motion && shown(sb);
+    sb.querySelectorAll('[data-sb-price]').forEach((el) => { el.textContent = '$' + w[+el.dataset.sbPrice].fee; });
+    sb.querySelectorAll('[data-sb-tick]').forEach((el) => {
+      const d = w[+el.dataset.sbTick].from;
+      const [hm, ap2] = formatTime(d).split(' ');
+      const key = 'tick' + el.dataset.sbTick;
+      // Same price-roll as the rows; on an inner span so the centering stays put
+      const roll = sbAnimate && prevSbRows[key] != null && prevSbRows[key] !== hm + ap2;
+      prevSbRows[key] = hm + ap2;
+      el.innerHTML = '<span' + (roll ? ' class="roll"' : '') + '>' + hm + '<small>' + ap2 + '</small></span>';
+    });
+    sb.setAttribute('aria-label', '$' + w[2].fee + ' before ' + formatTime(w[1].from) + ', $' + w[1].fee +
+      ' from ' + formatTime(w[1].from) + ', $' + w[0].fee + ' from ' + formatTime(w[0].from) + ' to now');
     clockReady = true;
+  }
+
+  // Now clock: the seconds line fills across each minute and the colon blinks
+  // once a second. Both are re-synced to the real clock on every tick.
+  const nowAnims = [];
+  function syncNowClock() {
+    const el = $('.now-clock');
+    if (!el) return;
+    const line = el.querySelector('.now-line i'), colon = el.querySelector('.now-colon');
+    if (!settings.motion || !line.animate) {
+      nowAnims.splice(0).forEach((a) => a.cancel());
+      return;
+    }
+    if (!nowAnims.length) {
+      nowAnims.push(line.animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: 60000, iterations: Infinity }));
+      nowAnims.push(colon.animate([{ opacity: 1 }, { opacity: 1, offset: 0.5 }, { opacity: 0.25, offset: 0.62 },
+        { opacity: 0.25, offset: 0.9 }, { opacity: 1 }], { duration: 1000, iterations: Infinity }));
+    }
+    const d = new Date();
+    nowAnims[0].currentTime = d.getSeconds() * 1000 + d.getMilliseconds();
+    nowAnims[1].currentTime = d.getMilliseconds();
   }
 
   // Price rows: text that changed since the last draw rolls into place.
@@ -563,8 +667,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
     lastTap: 0,
   };
 
-  function dayWord(n) { return n === 0 ? 'today' : n === 1 ? 'yesterday' : n + ' days ago'; }
-  function cap(s) { return s[0].toUpperCase() + s.slice(1); }
+  // Calendar date the day button points at (no time typed yet)
+  function offsetDate(off) { const d = new Date(); d.setDate(d.getDate() - off); return d; }
 
   function currentFee() {
     const e = resolveEntry(ck.digits, new Date(), ck.ampm, ck.dayOffset);
@@ -604,17 +708,24 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
     else digits.textContent = ck.digits.length > 2 ? ck.digits.slice(0, -2) + ':' + ck.digits.slice(-2) : ck.digits;
     digits.classList.toggle('empty', !ck.digits);
     $('#ck-ap').textContent = valid ? e.ampm : '';
-    $('#ck-label').textContent = valid
-      ? 'Time on the ticket, ' + dayWord(e.daysAgo) + ', AM/PM ' + (ck.ampm ? 'set' : 'auto')
-      : 'Time on the ticket';
+    $('#ck-label').textContent = 'Time on the ticket' + (ck.ampm ? '' : ', AM/PM auto');
+    // The ticket's real date: from the entry once typed, else the date picked
+    const tDate = valid ? e.date : offsetDate(ck.dayOffset);
+    $('#ck-date').textContent = formatLongDate(tDate, now);
 
     // AM / PM / day buttons
     $('#ck-am').classList.toggle('on', valid && e.ampm === 'AM');
     $('#ck-pm').classList.toggle('on', valid && e.ampm === 'PM');
-    $('#ck-day').textContent = valid ? cap(dayWord(e.daysAgo)) : 'Today';
-    $('#ck-day').classList.toggle('on', valid && e.daysAgo > 0);
+    $('#ck-day').textContent = formatTicketDate(tDate);
+    $('#ck-day').classList.toggle('on', daysBetween(tDate, now) > 0);
+    // Color code: each step back (0 = today … 6 days) has its own color
+    const age = String(Math.min(6, Math.max(0, daysBetween(tDate, now))));
+    $('#ck-day').dataset.age = age;
+    $('#ck-date').dataset.age = age;
+    $('#ck-day').setAttribute('aria-label', 'Ticket date ' + formatLongDate(tDate, now) + '. Tap for the day before');
 
     // Result
+    let soon = null; // the next price increase, when it's within the warning time
     const feeBtn = $('#ck-fee');
     if (!ck.digits) {
       feeBtn.textContent = ''; $('#ck-parked').textContent = ''; $('#ck-next').textContent = '';
@@ -630,9 +741,16 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
       $('#ck-parked').textContent = 'Parked ' + formatDuration(mins);
       const n = nextIncrease(e.date, now, settings.rates);
       const next = $('#ck-next');
-      next.textContent = n ? 'Goes to $' + n.fee + ' at ' + formatWhen(n.at, now) : '';
+      // Non-breaking spaces keep the date and time together on one line
+      next.textContent = n ? 'Goes to $' + n.fee + ' at ' + formatWhen(n.at, now).replace(/ /g, '\u00A0') : '';
       next.classList.toggle('warn', !!n && n.minutesLeft <= settings.warn);
+      if (n && n.minutesLeft <= settings.warn) soon = n;
     }
+    // Now clock: today's date like the ticket, or a countdown when the price goes up soon
+    $('.now-clock').classList.toggle('soon', !!soon);
+    $('[data-now-sub]').textContent = soon ? '$' + soon.fee + ' in ' + Math.max(1, soon.minutesLeft) + ' min' : formatTicketDate(now);
+    $('.now-clock').setAttribute('aria-label', 'Now ' + formatTime(now) + ', ' + formatLongDate(now, now) +
+      (soon ? '. Goes to $' + soon.fee + ' in ' + Math.max(1, soon.minutesLeft) + ' minutes' : ''));
 
     // Paid buttons and change
     const f = valid ? fee(minutesParked(e.date, now), settings.rates) : null;
@@ -704,7 +822,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
   $('#ck-am').addEventListener('click', () => { ck.ampm = 'AM'; ck.target = 'time'; renderChecker(); checkerTap(); });
   $('#ck-pm').addEventListener('click', () => { ck.ampm = 'PM'; ck.target = 'time'; renderChecker(); checkerTap(); });
   $('#ck-day').addEventListener('click', () => {
-    ck.dayOffset = (ck.dayOffset + 1) % 4; ck.target = 'time'; renderChecker(); checkerTap();
+    // One date back from the date shown, up to 6 days, then back to today
+    const now = new Date();
+    const e = resolveEntry(ck.digits, now, ck.ampm, ck.dayOffset);
+    const shown = e && e.valid ? daysBetween(e.date, now) : ck.dayOffset;
+    ck.dayOffset = shown + 1 > 6 ? 0 : shown + 1;
+    ck.target = 'time'; renderChecker(); checkerTap();
   });
   $('#ck-bills').addEventListener('click', (ev) => {
     const b = ev.target.closest('[data-bill]');
@@ -748,7 +871,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
     const c = paid != null ? change(f, paid) : null;
     $('#cv-total').textContent = t.total;
     $('#cv-fee').textContent = '$' + f;
-    $('#cv-parked').innerHTML = t.parked.map((p) => '<p>' + p + formatDuration(mins) + '</p>').join('');
+    const langs = settings.lang === 'both' ? ['en', 'es'] : [settings.lang === 'es' ? 'es' : 'en'];
+    const since = daysBetween(e.date, now) > 0
+      ? langs.map((l) => '<p class="cv-since">' + formatSince(e.date, l) + '</p>').join('') : '';
+    $('#cv-parked').innerHTML = since + t.parked.map((p, i) =>
+      '<p>' + p + formatDuration(mins, langs[i] || 'en') + '</p>').join('');
     $('#cv-change-label').textContent = t.change;
     $('#cv-change').textContent = c != null ? '$' + c : '';
     $('#cv-change-wrap').hidden = c == null;
@@ -996,16 +1123,17 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
     }
   });
 
-  /* ----- Drawer count ----- */
+  /* ----- Closing (Tickets Cashiered) ----- */
 
   // Saved apart from settings: counts stay until "Clear counts" (a new shift).
+  // Counts saved by the old Drawer screen are moved to the new rows on load.
   const DRAWER_KEY = 'parkclock.drawer.v1';
   function loadDrawer() {
     const d = { counts: {}, extras: [], start: '' };
     try {
       const saved = JSON.parse(localStorage.getItem(DRAWER_KEY) || 'null');
       if (saved && typeof saved === 'object') {
-        if (saved.counts && typeof saved.counts === 'object') d.counts = saved.counts;
+        if (saved.counts && typeof saved.counts === 'object') d.counts = migrateDrawerCounts(saved.counts, settings.rates);
         if (Array.isArray(saved.extras)) d.extras = saved.extras.filter((x) => Number(x) > 0);
         if (saved.start != null) d.start = String(saved.start);
       }
@@ -1013,47 +1141,63 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
     return d;
   }
   const drawer = loadDrawer();
-  const dui = { confirmClear: false, addMsg: '' };
+  const dui = { confirmClear: false, addMsg: '', open: {} };
   function saveDrawer() {
     try { localStorage.setItem(DRAWER_KEY, JSON.stringify(drawer)); } catch (e) { /* ignore */ }
   }
-  const money = (n) => '$' + n.toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(n) ? 0 : 2, maximumFractionDigits: 2 });
+  saveDrawer(); // stores moved counts under their new names
+  const money2 = (n) => '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const rowsNow = () => drawerRows(settings.rates, drawer.extras);
+  const countOf = (k) => +drawer.counts[k] || 0;
+
+  function drawerRowHtml(r) {
+    const label = r.name + (r.price != null ? ', ' + money2(r.price) : '');
+    return '<div class="row cl-row">' +
+      '<span class="cl-name"><span class="cl-title">' + esc(r.name) +
+        (r.extra ? '<button class="dr-remove" data-remove="' + r.price + '" aria-label="Remove ' + esc(label) + '">×</button>' : '') +
+        '</span><span class="row-sub">' + esc(r.note) + '</span></span>' +
+      '<span class="dr-step"><button class="dr-btn" data-step="-1" data-dk="' + r.key + '" aria-label="One less: ' + esc(label) + '">−</button>' +
+      '<input class="num dr-count" data-count="' + r.key + '" inputmode="numeric" pattern="[0-9]*" value="' + esc(drawer.counts[r.key] || '') + '" placeholder="0" aria-label="How many: ' + esc(label) + '">' +
+      '<button class="dr-btn" data-step="1" data-dk="' + r.key + '" aria-label="One more: ' + esc(label) + '">+</button></span>' +
+      '<span class="dr-line" data-line="' + r.key + '"></span></div>';
+  }
 
   function renderDrawer() {
-    const isExtra = (p) => drawer.extras.map(Number).includes(p) && !drawerPrices(settings.rates, []).includes(p);
-    const row = (r) => {
-      const name = r.label ? r.label + ' ' + r.sub + ' ' + money(r.price) : money(r.price);
-      return '<div class="row dr-row">' +
-        (r.label
-          ? '<span class="dr-price dr-tag"><span>' + money(r.price) + '</span><small>' + r.sub + '</small></span>'
-          : '<span class="dr-price">' + money(r.price) + (isExtra(r.price) ? '<button class="dr-remove" data-remove="' + r.price + '" aria-label="Remove ' + name + '">×</button>' : '') + '</span>') +
-        '<span class="dr-step"><button class="dr-btn" data-step="-1" data-dk="' + r.key + '" aria-label="One less: ' + name + '">−</button>' +
-        '<input class="num dr-count" data-count="' + r.key + '" inputmode="numeric" pattern="[0-9]*" value="' + esc(drawer.counts[r.key] || '') + '" placeholder="0" aria-label="How many: ' + name + '">' +
-        '<button class="dr-btn" data-step="1" data-dk="' + r.key + '" aria-label="One more: ' + name + '">+</button></span>' +
-        '<span class="dr-line" data-line="' + r.key + '"></span></div>';
-    };
     const rows = rowsNow();
+    const range = (list) => list.length ? list[0].name.replace(/^HC or Pink /, '').replace(/ days$/, '') + ' to ' +
+      list[list.length - 1].name.replace(/^HC or Pink /, '') + ' (' + money2(list[0].price).replace('.00', '') + ' to ' +
+      money2(list[list.length - 1].price).replace('.00', '') + ')' : '';
+    const group = (id, title, showLabel) => {
+      const mine = rows.filter((r) => r.group === id);
+      const shown = mine.filter((r) => !r.hidden);
+      const extra = mine.filter((r) => r.hidden);
+      // A hidden part opens by itself when any of its rows has a count
+      const hasCount = extra.some((r) => countOf(r.key) > 0);
+      if (hasCount) dui.open[id] = true;
+      const open = !!dui.open[id];
+      return '<section class="group"><h2>' + title + '</h2><div class="card">' +
+        shown.map(drawerRowHtml).join('') +
+        (open ? extra.map(drawerRowHtml).join('') : '') +
+        (id === 'other' && open ? '<div class="row dr-add"><span class="row-label">Add a price</span><label class="money">$<input class="num" id="dr-new" inputmode="decimal" placeholder="0" aria-label="New price"></label>' +
+          '<button class="pill chip" data-act="dr-add">Add</button></div>' + (dui.addMsg ? '<p class="row-msg">' + dui.addMsg + '</p>' : '') : '') +
+        (extra.length && !hasCount ? '<div class="row"><button class="row-btn cl-toggle" data-toggle-group="' + id + '" aria-expanded="' + open + '">' +
+          (open ? 'Hide ' : 'Show ') + showLabel + '</button></div>' : '') +
+      '</div></section>';
+    };
+    const multiHidden = rows.filter((r) => r.group === 'multi' && r.hidden);
+    const hcHidden = rows.filter((r) => r.group === 'hc' && r.hidden);
     $('#drawer-body').innerHTML =
-      '<section class="group"><h2>Validation stickers, $5 a day</h2><div class="card">' +
-        rows.filter((r) => r.label === 'Validation').map(row).join('') +
-      '</div></section>' +
-      '<section class="group"><h2>Handicap</h2><div class="card">' +
-        rows.filter((r) => r.label === 'Handicap').map(row).join('') +
-      '</div></section>' +
-      '<section class="group"><h2>Tickets at each price</h2><div class="card">' +
-        rows.filter((r) => !r.label).map(row).join('') +
-        '<div class="row dr-add"><span class="row-label">Add a price</span><label class="money">$<input class="num" id="dr-new" inputmode="decimal" placeholder="0" aria-label="New price"></label>' +
-          '<button class="pill chip" data-act="dr-add">Add</button></div>' +
-        (dui.addMsg ? '<p class="row-msg">' + dui.addMsg + '</p>' : '') +
-      '</div></section>' +
+      group('day', 'Every day') +
+      group('multi', 'More than one day', range(multiHidden)) +
+      group('hc', 'Handicap', range(hcHidden)) +
+      group('other', 'Other', 'Children’s Med Fund and Void') +
       '<section class="group"><h2>Cash</h2><div class="card">' +
         '<div class="row"><div class="row-text"><span>Starting cash</span><span class="row-sub">What the drawer had before the first ticket</span></div>' +
         '<label class="money">$<input class="num dr-start" id="dr-start" inputmode="decimal" placeholder="0" value="' + esc(drawer.start) + '" aria-label="Starting cash"></label></div>' +
       '</div></section>' +
       '<p class="st-footer">Counts stay on this phone until you tap Clear counts.</p>' +
       (dui.confirmClear ? '<div class="dialog-back"><div class="dialog" role="alertdialog" aria-label="Clear all counts?">' +
-        '<p>Clear all counts?</p><p class="dialog-sub">Starting cash and added prices stay.</p><div class="dialog-btns"><button class="pill chip" data-act="dr-cancel">Cancel</button>' +
+        '<p>Clear all counts?</p><div class="dialog-btns"><button class="pill chip" data-act="dr-cancel">Cancel</button>' +
         '<button class="pill chip danger" data-act="dr-confirm">Clear</button></div></div></div>' : '');
     updateDrawerTotals();
   }
@@ -1062,13 +1206,16 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
   function updateDrawerTotals() {
     const rows = rowsNow();
     const t = drawerTotal(rows, drawer.counts, drawer.start);
-    $('#dr-total').textContent = money(t.total);
-    const start = t.total - t.sales;
-    $('#dr-sub').textContent = t.tickets + (t.tickets === 1 ? ' ticket' : ' tickets') + ', ' + money(t.sales) +
-      (start ? ' + ' + money(start) + ' starting cash' : '');
+    $('#dr-tickets').textContent = t.tickets.toLocaleString('en-US');
+    $('#dr-sales').textContent = money2(t.sales);
+    $('#dr-total').textContent = money2(t.total);
+    const start = Math.round((t.total - t.sales) * 100) / 100;
+    $('#dr-sub').textContent = start ? money2(t.sales) + ' in tickets + ' + money2(start) + ' starting cash' : 'Tickets only, no starting cash entered';
     document.querySelectorAll('#drawer-body [data-line]').forEach((el) => {
-      const one = drawerTotal(rows.filter((r) => r.key === el.dataset.line), drawer.counts, 0).sales;
-      el.textContent = one ? money(one) : '';
+      const r = rows.find((x) => x.key === el.dataset.line);
+      const c = countOf(el.dataset.line);
+      el.textContent = !c || !r || r.price == null ? '—' : money2(Math.round(r.price * 100) * c / 100);
+      el.classList.toggle('zero', !c);
     });
   }
 
@@ -1092,7 +1239,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
   function addDrawerPrice() {
     const v = Math.round(Number($('#dr-new').value) * 100) / 100;
     if (!(v > 0 && v < 10000)) { dui.addMsg = 'Type a price above $0'; renderDrawer(); return; }
-    if (drawerPrices(settings.rates, drawer.extras).includes(v)) { dui.addMsg = money(v) + ' is already on the list'; renderDrawer(); return; }
+    if (drawer.extras.map(Number).includes(v)) { dui.addMsg = money2(v) + ' is already added'; renderDrawer(); return; }
     drawer.extras.push(v); dui.addMsg = ''; saveDrawer(); renderDrawer();
   }
   dbody.addEventListener('click', (ev) => {
@@ -1100,7 +1247,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
     if (!b) return;
     if (b.dataset.step) {
       const k = b.dataset.dk;
-      const v = Math.max(0, Math.min(9999, (+drawer.counts[k] || 0) + +b.dataset.step));
+      const v = Math.max(0, Math.min(9999, countOf(k) + +b.dataset.step));
       if (v) drawer.counts[k] = v; else delete drawer.counts[k];
       const inp = dbody.querySelector('[data-count="' + k + '"]');
       if (inp) inp.value = v || '';
@@ -1108,6 +1255,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
       saveDrawer(); updateDrawerTotals();
       return;
     }
+    if (b.dataset.toggleGroup) { const g = b.dataset.toggleGroup; dui.open[g] = !dui.open[g]; renderDrawer(); return; }
     if (b.dataset.remove) {
       const p = Number(b.dataset.remove);
       drawer.extras = drawer.extras.filter((x) => Number(x) !== p);
@@ -1118,7 +1266,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
     switch (b.dataset.act) {
       case 'dr-add': addDrawerPrice(); break;
       case 'dr-cancel': dui.confirmClear = false; renderDrawer(); break;
-      case 'dr-confirm': drawer.counts = {}; dui.confirmClear = false; saveDrawer(); renderDrawer(); break;
+      case 'dr-confirm': drawer.counts = {}; dui.confirmClear = false; dui.open = {}; saveDrawer(); renderDrawer(); break;
     }
   });
   $('#drawer-clear').addEventListener('click', () => { dui.confirmClear = true; renderDrawer(); });
@@ -1298,5 +1446,5 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
   }
 
   // Exposed for checking in the browser console during development.
-  window.parkclock = { settings, state, ck, releaseWake, showToast };
+  window.parkclock = { settings, state, ck, releaseWake };
 })();
