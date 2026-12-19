@@ -306,5 +306,182 @@ test('added prices still count, under Other', () => {
 test('cents add up exactly', () =>
   assert.strictEqual(drawerTotal(drawerRows(DEFAULT_RATES, [2.5, 0.1]), { '2.5': 3, '0.1': 3 }, 0.2).total, 8));
 
+console.log('\nValets: the line');
+const { valetShift, valetNext, valetSkipped, valetOwner, valetJoin, valetUnjoin, valetSend,
+  valetSkip, valetToggle, valetLeave, valetChange, valetMove, valetInitials, valetClash,
+  valetLoad, ordinal, nameList } = app;
+const T0 = at(2026, 12, 10, 6, 0).getTime();
+const MIN = 60000;
+// The 12/10 AM paper sheet: Raymond, Jon, Moe and Kaylee signed in that order
+function sheet1210() {
+  let s = valetShift(T0);
+  [['RB', 'Raymond'], ['JT', 'Jon'], ['MR', 'Moe'], ['KA', 'Kaylee']].forEach(([id, n], i) => { s = valetJoin(s, id, n, T0 + i * MIN); });
+  return s;
+}
+const tix = (s, id) => s.v[id].tickets.join(' ');
+test('sign-in order is the line order', () => {
+  const s = sheet1210();
+  assert.deepStrictEqual(s.line, ['RB', 'JT', 'MR', 'KA']);
+  assert.strictEqual(valetNext(s), 'RB');
+});
+test('the paper sheet comes out the same, in rounds', () => {
+  let s = sheet1210();
+  ['896', '899', '914', '904', '918', '931', '939', '916', '925', '926', '932', '911', '901', '924']
+    .forEach((t) => { s = valetToggleBack(valetSend(s, t, T0)); });
+  assert.strictEqual(tix(s, 'RB'), '896 918 925 901');
+  assert.strictEqual(tix(s, 'JT'), '899 931 926 924');
+  assert.strictEqual(tix(s, 'MR'), '914 939 932');
+  assert.strictEqual(tix(s, 'KA'), '904 916 911');
+});
+// Everyone back from their run (keeps their spot)
+function valetToggleBack(s) {
+  Object.keys(s.v).forEach((id) => { if (s.v[id].status === 'run') s = valetToggle(s, id, T0); });
+  return s;
+}
+test('a send goes on the next valet\'s row and sends them to the end', () => {
+  const s = valetSend(sheet1210(), '896', T0 + 5 * MIN);
+  assert.strictEqual(tix(s, 'RB'), '896');
+  assert.strictEqual(s.v.RB.status, 'run');
+  assert.strictEqual(s.v.RB.since, T0 + 5 * MIN);
+  assert.deepStrictEqual(s.line, ['JT', 'MR', 'KA', 'RB']);
+});
+test('the shift passed in is left unchanged', () => {
+  const a = sheet1210();
+  valetSend(a, '896', T0);
+  assert.strictEqual(a.v.RB.tickets.length, 0);
+  assert.deepStrictEqual(a.line, ['RB', 'JT', 'MR', 'KA']);
+});
+test('nobody is skipped by the app: a valet still out stays up next', () => {
+  let s = sheet1210();
+  ['1', '2', '3'].forEach((t) => { s = valetSend(s, t, T0); }); // Raymond, Jon, Moe all out
+  s = valetSend(s, '4', T0); // Kaylee
+  assert.strictEqual(valetNext(s), 'RB');
+  assert.strictEqual(s.v.RB.status, 'run');
+});
+test('Skip passes over the valet for one car; they keep their spot', () => {
+  let s = valetSkip(sheet1210());
+  assert.strictEqual(valetNext(s), 'JT');
+  assert.deepStrictEqual(valetSkipped(s), ['RB']);
+  s = valetSend(s, '899', T0);
+  assert.strictEqual(tix(s, 'JT'), '899');
+  assert.deepStrictEqual(s.line, ['RB', 'MR', 'KA', 'JT']);
+  assert.strictEqual(valetNext(s), 'RB'); // skip was for that car only
+});
+test('skipping everyone starts over from the front', () => {
+  let s = sheet1210();
+  for (let i = 0; i < 4; i++) s = valetSkip(s);
+  assert.deepStrictEqual(s.skip, []);
+  assert.strictEqual(valetNext(s), 'RB');
+});
+test('break takes a valet off the line; back puts them at the end', () => {
+  let s = valetToggle(sheet1210(), 'JT', T0);
+  assert.strictEqual(s.v.JT.status, 'break');
+  assert.deepStrictEqual(s.line, ['RB', 'MR', 'KA']);
+  s = valetToggle(s, 'JT', T0);
+  assert.strictEqual(s.v.JT.status, 'ready');
+  assert.deepStrictEqual(s.line, ['RB', 'MR', 'KA', 'JT']);
+});
+test('back from a run keeps the spot in line', () => {
+  let s = valetSend(sheet1210(), '896', T0);
+  s = valetSend(s, '899', T0);
+  s = valetToggle(s, 'RB', T0);
+  assert.strictEqual(s.v.RB.status, 'ready');
+  assert.deepStrictEqual(s.line, ['MR', 'KA', 'RB', 'JT']);
+});
+test('a late valet joins the end of the line', () => {
+  const s = valetJoin(valetSend(sheet1210(), '896', T0), 'AB', 'Ana', T0);
+  assert.deepStrictEqual(s.line, ['JT', 'MR', 'KA', 'RB', 'AB']);
+  assert.deepStrictEqual(s.order, ['RB', 'JT', 'MR', 'KA', 'AB']);
+});
+test('left for the day: off the line, cars stay on the sheet', () => {
+  let s = valetSend(sheet1210(), '896', T0);
+  s = valetLeave(s, 'RB', T0);
+  assert.strictEqual(s.v.RB.status, 'gone');
+  assert.strictEqual(tix(s, 'RB'), '896');
+  assert.ok(!s.line.includes('RB'));
+  assert.strictEqual(valetToggle(s, 'RB', T0), s); // Break/Back does nothing for someone who left
+  s = valetJoin(s, 'RB', 'Raymond', T0); // added back
+  assert.strictEqual(s.v.RB.status, 'ready');
+  assert.strictEqual(tix(s, 'RB'), '896');
+  assert.strictEqual(s.line[s.line.length - 1], 'RB');
+  assert.deepStrictEqual(s.order, ['RB', 'JT', 'MR', 'KA']); // still 1st in
+});
+test('Change: the car goes to who picked it up; the one sent goes back to the front', () => {
+  let s = valetSend(sheet1210(), '940', T0); // sent Raymond
+  s = valetChange(s, '940', 'KA', T0 + MIN);
+  assert.strictEqual(tix(s, 'RB'), '');
+  assert.strictEqual(tix(s, 'KA'), '940');
+  assert.strictEqual(s.v.RB.status, 'ready');
+  assert.strictEqual(s.v.KA.status, 'run');
+  assert.deepStrictEqual(s.line, ['RB', 'JT', 'MR', 'KA']);
+});
+test('Change to a valet on break brings them back on the line', () => {
+  let s = valetToggle(sheet1210(), 'MR', T0);
+  s = valetSend(s, '940', T0);
+  s = valetChange(s, '940', 'MR', T0);
+  assert.strictEqual(s.v.MR.status, 'run');
+  assert.deepStrictEqual(s.line, ['RB', 'JT', 'KA', 'MR']);
+});
+test('fixing the sheet moves the ticket to the same place, line unchanged', () => {
+  let s = sheet1210();
+  ['896', '899', '914', '904', '918'].forEach((t) => { s = valetToggleBack(valetSend(s, t, T0)); });
+  const line = s.line.slice();
+  s = valetMove(s, '918', 'KA');
+  assert.strictEqual(tix(s, 'RB'), '896');
+  assert.strictEqual(tix(s, 'KA'), '904 918');
+  assert.deepStrictEqual(s.line, line);
+  assert.strictEqual(valetMove(s, '918', 'KA'), s); // already there
+  assert.strictEqual(valetMove(s, '777', 'KA'), s); // not on the sheet
+});
+test('a ticket\'s owner is found on any row, even someone who left', () => {
+  let s = valetLeave(valetSend(sheet1210(), '896', T0), 'RB', T0);
+  assert.strictEqual(valetOwner(s, '896'), 'RB');
+  assert.strictEqual(valetOwner(s, '897'), null);
+});
+test('undo a sign-in only before any cars', () => {
+  let s = valetUnjoin(sheet1210(), 'JT');
+  assert.deepStrictEqual(s.order, ['RB', 'MR', 'KA']);
+  assert.ok(!s.v.JT);
+  s = valetSend(s, '896', T0);
+  assert.strictEqual(valetUnjoin(s, 'RB'), s);
+});
+test('nobody in line: no next valet, sending does nothing', () => {
+  const s = valetShift(T0);
+  assert.strictEqual(valetNext(s), null);
+  assert.strictEqual(valetSend(s, '896', T0), s);
+});
+test('initials: letters only, upper case, 3 at most; clashes are named', () => {
+  assert.strictEqual(valetInitials('j.t4x z'), 'JTX');
+  const roster = [{ id: 'JT', name: 'Jon' }];
+  assert.strictEqual(valetClash(roster, 'JT'), 'Jon');
+  assert.strictEqual(valetClash(roster, 'AB'), '');
+});
+test('ordinals and name lists read naturally', () => {
+  assert.deepStrictEqual([1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 101].map(ordinal),
+    ['1st', '2nd', '3rd', '4th', '11th', '12th', '13th', '21st', '22nd', '23rd', '101st']);
+  assert.strictEqual(nameList(['Jon']), 'Jon');
+  assert.strictEqual(nameList(['Jon', 'Moe']), 'Jon and Moe');
+  assert.strictEqual(nameList(['Jon', 'Moe', 'Kaylee']), 'Jon, Moe and Kaylee');
+});
+test('a saved shift loads back the same', () => {
+  const s = valetSend(sheet1210(), '896', T0);
+  const back = valetLoad(JSON.parse(JSON.stringify({ roster: [{ id: 'RB', name: 'Raymond' }], shift: s, sent: { id: 'RB', t: '896' } })));
+  assert.deepStrictEqual(back.shift, s);
+  assert.deepStrictEqual(back.sent, { id: 'RB', t: '896' });
+});
+test('a broken save loads as empty or drops the bad parts', () => {
+  assert.deepStrictEqual(valetLoad(null), { roster: [], shift: null, sent: null });
+  assert.deepStrictEqual(valetLoad('x'), { roster: [], shift: null, sent: null });
+  const b = valetLoad({ roster: [{ id: 'jt', name: 'Jon' }, { id: 'MR', name: 'Moe' }, { id: 'MR', name: 'Dup' }],
+    shift: { start: T0, v: { MR: { name: 'Moe', tickets: ['12', 'x', 5], status: 'weird' }, bad: {} }, line: ['MR', 'MR', 'ZZ'] },
+    sent: { id: 'MR', t: '99' } });
+  assert.deepStrictEqual(b.roster, [{ id: 'MR', name: 'Moe' }]);
+  assert.deepStrictEqual(b.shift.v.MR.tickets, ['12', '5']);
+  assert.strictEqual(b.shift.v.MR.status, 'ready');
+  assert.deepStrictEqual(b.shift.line, ['MR']);
+  assert.deepStrictEqual(b.shift.order, ['MR']);
+  assert.strictEqual(b.sent, null);
+});
+
 console.log(`\n${passed} passed, ${failed} failed\n`);
 process.exit(failed ? 1 : 0);
