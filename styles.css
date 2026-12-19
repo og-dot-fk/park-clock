@@ -793,8 +793,8 @@ body[data-view="drawer"] #drawer { display: block; overflow-y: auto; -webkit-ove
 @media (orientation: landscape) { .cv-parked .cv-since { white-space: normal; text-wrap: balance; } }
 
 /* ---------- Valets ---------- */
-:root { --raised: #2C2C2E; --raised2: #3A3A3C; --run: #64D2FF; --brk: #FF9F0A; }
-:root.daylight { --raised: #E5E5EA; --raised2: #D1D1D6; --run: #0071A4; --brk: #C24E00; }
+:root { --raised: #2C2C2E; --raised2: #3A3A3C; --brk: #FF9F0A; }
+:root.daylight { --raised: #E5E5EA; --raised2: #D1D1D6; --brk: #C24E00; }
 .bar-left { display: flex; gap: 16px; }
 
 body[data-view="valets"] #valets { display: grid; }
@@ -832,7 +832,6 @@ body[data-view="vsheet"] #vsheet { display: block; overflow-y: auto; -webkit-ove
 }
 .v-up-name.none { color: var(--outline); }
 .v-up-sub { font-size: 15px; line-height: 20px; color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.v-up-sub.run { color: var(--run); }
 
 .v-tk-row { grid-area: tk; margin-top: 14px; display: flex; align-items: flex-end; gap: 12px; min-width: 0; }
 .v-tk { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -850,7 +849,6 @@ body[data-view="vsheet"] #vsheet { display: block; overflow-y: auto; -webkit-ove
 .v-msg-text { flex: 1; min-width: 0; font-size: 15px; line-height: 20px; color: var(--text3); }
 .v-msg-text.sent { font-size: 20px; font-weight: 500; line-height: 24px; color: var(--text); }
 .v-msg-text.dup { color: var(--brk); }
-.v-msg-text.run { color: var(--run); }
 
 .v-list { grid-area: list; margin-top: 10px; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
 .v-list-head { display: flex; align-items: center; justify-content: space-between; min-height: 44px; flex: none; }
@@ -874,10 +872,13 @@ body[data-view="vsheet"] #vsheet { display: block; overflow-y: auto; -webkit-ove
 .v-name.off { color: var(--text3); }
 .v-sub { font-size: 13px; line-height: 16px; color: var(--text3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .v-sub.up { color: var(--text); }
-.v-sub.run { color: var(--run); }
 .v-sub.brk { color: var(--brk); }
 .v-cars { font-size: 15px; color: var(--text2); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .v-act { width: 70px; height: 44px; flex: none; border-radius: 10px; background: var(--raised); font-size: 15px; }
+/* With a number typed, each valet gets a Send button */
+.v-act.send { background: none; border: 1px solid var(--text2); font-weight: 500; }
+.v-act.send.dup { border-color: var(--brk); color: var(--brk); }
+#v-count.on { color: var(--text); }
 .v-empty { padding: 16px 6px; font-size: 15px; line-height: 20px; color: var(--text3); }
 
 .v-keys { grid-area: keys; margin-top: 12px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 8px; }
