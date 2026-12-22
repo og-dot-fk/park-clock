@@ -663,5 +663,127 @@ test('Keep this sheet is remembered after reopening', () => {
   assert.strictEqual(valetLoad({ shift: JSON.parse(JSON.stringify(s)) }).shift.kept, T0 + 13 * 60 * MIN);
 });
 
+console.log('\nValets: waiting cars (who came first)');
+const { valetWaiting, valetOut, valetOutUpTo, valetGive, OUT_MINS } = app;
+// Jon, Kaylee, Raymond, Moe in line; cars sent over 12 minutes
+function busy() {
+  let s = valetShift(T0);
+  [['JT', 'Jon'], ['KA', 'Kaylee'], ['RB', 'Raymond'], ['MR', 'Moe']].forEach(([id, n]) => { s = valetJoin(s, id, n, T0); });
+  s = valetSendTo(s, '204', 'MR', T0 + 1 * MIN);
+  s = valetSendTo(s, '3301', 'RB', T0 + 4 * MIN);
+  s = valetSendTo(s, '918', 'KA', T0 + 6 * MIN);
+  s = valetSendTo(s, '926', 'MR', T0 + 9 * MIN);
+  s = valetSendTo(s, '931', 'JT', T0 + 12 * MIN);
+  return s;
+}
+const wt = (s, now, max) => valetWaiting(s, now, max || 60).map((c) => c.t + ':' + c.id).join(' ');
+const NOW = T0 + 13 * MIN;
+test('every car sent waits, in the order the customers came, oldest first', () => {
+  assert.strictEqual(wt(busy(), NOW), '204:MR 3301:RB 918:KA 926:MR 931:JT');
+  const w = valetWaiting(busy(), NOW, 60);
+  assert.deepStrictEqual(w[3], { t: '926', id: 'MR', i: 1, at: T0 + 9 * MIN });
+});
+test('nothing has to be tapped: a send alone puts the car on Waiting', () => {
+  const s = valetSend(busy(), '940', NOW);
+  assert.strictEqual(wt(s, NOW).split(' ').pop(), '940:RB');
+});
+test('Out takes one car off Waiting; it stays on the sheet', () => {
+  const s = valetOut(busy(), [{ id: 'KA', i: 0, t: '918' }], NOW);
+  assert.strictEqual(wt(s, NOW), '204:MR 3301:RB 926:MR 931:JT');
+  assert.strictEqual(tix(s, 'KA'), '918');
+  assert.strictEqual(s.v.KA.outs[0], NOW);
+  assert.strictEqual(valetOut(s, [{ id: 'KA', i: 0, t: '777' }], NOW), s); // wrong number: nothing changes
+});
+test('Out, with the ones before it, clears that car and every older one', () => {
+  const s = valetOutUpTo(busy(), 'KA', 0, NOW, 60);
+  assert.strictEqual(wt(s, NOW), '926:MR 931:JT');
+  const all = valetOutUpTo(busy(), 'JT', 0, NOW, 60); // the newest car clears them all
+  assert.strictEqual(wt(all, NOW), '');
+  assert.strictEqual(valetOutUpTo(busy(), 'KA', 5, NOW, 60).v.KA.outs.length, 1); // not waiting: unchanged
+});
+test('after the minutes in Settings, a car is assumed out', () => {
+  const s = busy();
+  assert.strictEqual(wt(s, T0 + 15 * MIN, 15), '204:MR 3301:RB 918:KA 926:MR 931:JT'); // #204 waited 14 min: still there
+  assert.strictEqual(wt(s, T0 + 16 * MIN, 15), '3301:RB 918:KA 926:MR 931:JT'); // 15 min: #204 counts as out
+  assert.strictEqual(wt(s, T0 + 16 * MIN, 30), '204:MR 3301:RB 918:KA 926:MR 931:JT'); // a longer setting brings it back
+  assert.strictEqual(wt(s, T0 + 80 * MIN, 60), '');
+  assert.strictEqual(tix(s, 'MR'), '204 926'); // still on the sheet
+});
+test('cars with no known time (saves from v5) never wait', () => {
+  const b = valetLoad({ shift: { start: T0, v: { MR: { name: 'Moe', tickets: ['12', '13'] } }, line: ['MR'] } }).shift;
+  assert.deepStrictEqual(b.v.MR.outs, [0, 0]);
+  assert.deepStrictEqual(valetWaiting(b, NOW, 60), []);
+  assert.deepStrictEqual(valetWaiting(null, NOW, 60), []);
+});
+test('a helper gets a waiting car: it keeps its place, they go to the end of the line', () => {
+  const s0 = busy(); // each valet went to the end after their car
+  assert.deepStrictEqual(s0.line, ['RB', 'KA', 'MR', 'JT']);
+  const s = valetGive(s0, 'KA', 0, 'RB');
+  assert.strictEqual(wt(s, NOW), '204:MR 3301:RB 918:RB 926:MR 931:JT'); // #918 still 3rd
+  assert.strictEqual(tix(s, 'KA'), '');
+  assert.strictEqual(tix(s, 'RB'), '3301 918');
+  assert.strictEqual(valetTime(s, 'RB', '918'), T0 + 6 * MIN); // keeps the time it was sent
+  assert.deepStrictEqual(s.line, ['KA', 'MR', 'JT', 'RB']); // Kaylee keeps her spot (now first), Raymond to the end
+  assert.strictEqual(valetNext(s), 'KA');
+});
+test('a helper on break who takes a car is back in line, at the end', () => {
+  const s = valetGive(valetToggle(busy(), 'JT', NOW), 'MR', 0, 'JT');
+  assert.strictEqual(s.v.JT.status, 'ready');
+  assert.deepStrictEqual(s.line, ['RB', 'KA', 'MR', 'JT']);
+  assert.strictEqual(tix(s, 'JT'), '204 931'); // in time order on the row
+});
+test('someone new helping out joins the line, takes the car, and stays', () => {
+  let s = valetJoin(busy(), 'DL', 'Dee', NOW);
+  s = valetGive(s, 'KA', 0, 'DL');
+  assert.strictEqual(tix(s, 'DL'), '918');
+  assert.deepStrictEqual(s.line, ['RB', 'KA', 'MR', 'JT', 'DL']);
+  assert.strictEqual(s.v.DL.status, 'ready');
+  s = valetSend(s, '950', NOW); // next car: the line carries on as usual
+  assert.deepStrictEqual(s.line, ['KA', 'MR', 'JT', 'DL', 'RB']);
+});
+test('give does nothing to the same valet, a valet who left, or a car not there', () => {
+  const s = busy();
+  assert.strictEqual(valetGive(s, 'KA', 0, 'KA'), s);
+  assert.strictEqual(valetGive(valetLeave(s, 'RB', NOW), 'KA', 0, 'RB').v.KA.tickets.length, 1);
+  assert.strictEqual(valetGive(s, 'KA', 4, 'RB'), s);
+  assert.strictEqual(valetGive(s, 'ZZ', 0, 'RB'), s);
+});
+test('a car marked out stays out when it is moved on the sheet or changed', () => {
+  let s = valetOut(busy(), [{ id: 'MR', i: 0, t: '204' }], NOW);
+  s = valetMove(s, '204', 'KA', 'MR', 0);
+  assert.deepStrictEqual([tix(s, 'KA'), s.v.KA.outs.join(' ')], ['204 918', NOW + ' 0']);
+  assert.strictEqual(wt(s, NOW), '3301:RB 918:KA 926:MR 931:JT');
+  const c = valetChange(busy(), '931', 'KA', NOW, 'JT'); // just sent, not out: still waiting, with Kaylee
+  assert.strictEqual(wt(c, NOW).split(' ').pop(), '931:KA');
+});
+test('out times are saved and load back', () => {
+  const s = valetOut(busy(), [{ id: 'RB', i: 0, t: '3301' }], NOW);
+  const back = valetLoad(JSON.parse(JSON.stringify({ shift: s }))).shift;
+  assert.deepStrictEqual(back, s);
+  assert.strictEqual(wt(back, NOW), '204:MR 918:KA 926:MR 931:JT');
+});
+test('the settings code keeps the minutes before a car counts as out', () => {
+  const s = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+  assert.strictEqual(s.assumeOut, 60);
+  assert.deepStrictEqual(OUT_MINS, [15, 20, 30, 45, 60]);
+  s.assumeOut = 20;
+  assert.deepStrictEqual(decodeSettings(encodeSettings(s)), s);
+  s.assumeOut = 25; // not one of the choices
+  assert.strictEqual(decodeSettings(encodeSettings(s)), null);
+});
+test('a code from version 8 still restores, with 60 minutes', () => {
+  const v7 = 'PC1-4mo.p0.99c.uk.3340.104.104.15o.2bc.0.2s.0.0.2s.2s.2tuo.rs0.2s.5k.2s.2s-l5';
+  assert.strictEqual(decodeSettings(v7).assumeOut, 60);
+  const s = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+  s.sbPanel = false;
+  const v8 = encodeSettings(s).replace(/\.[0-9a-z]+-[0-9a-z]{2}$/, ''); // drop the last number: a v8 code
+  const body = v8.slice(4);
+  let h = 7; for (let i = 0; i < body.length; i++) h = (h * 31 + body.charCodeAt(i)) % 1296;
+  const r = decodeSettings(v8 + '-' + h.toString(36).padStart(2, '0'));
+  assert.ok(r, 'v8 code decodes');
+  assert.strictEqual(r.sbPanel, false);
+  assert.strictEqual(r.assumeOut, 60);
+});
+
 console.log(`\n${passed} passed, ${failed} failed\n`);
 process.exit(failed ? 1 : 0);

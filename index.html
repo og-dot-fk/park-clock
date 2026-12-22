@@ -151,8 +151,11 @@
     <div id="v-msg" class="v-msg" aria-live="polite"></div>
     <section class="v-list">
       <div class="v-list-head">
-        <h2 id="v-count"></h2>
-        <button id="v-add" class="v-add"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>Add valet</button>
+        <div id="v-tabs" class="v-tabs" role="group" aria-label="Show">
+          <button data-vtab="line" aria-pressed="true">Line</button><button data-vtab="wait" aria-pressed="false">Waiting</button>
+        </div>
+        <span id="v-count" class="v-head-note"></span>
+        <button id="v-add" class="v-add"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>Add<span class="v-add-word"> valet</span></button>
       </div>
       <div id="v-rows" class="v-rows"></div>
     </section>
@@ -198,7 +201,7 @@
     </header>
     <h1 class="settings-title">Settings</h1>
     <div id="settings-body"></div>
-    <p class="st-footer">Park clock version 8. Settings stay on this phone and are never sent anywhere.</p>
+    <p class="st-footer">Park clock version 9. Settings stay on this phone and are never sent anywhere.</p>
   </main>
 
 </div>

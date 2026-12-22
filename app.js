@@ -28,6 +28,7 @@ const DEFAULT_SETTINGS = {
   face: 'plain',     // plain | cards
   motion: true,      // screen changes, customer view, price rows, StandBy
   sbPanel: true,     // StandBy: prices and Check ticket shown (swipe down hides them)
+  assumeOut: 60,     // Valets: minutes a car stays on Waiting before the app assumes it went out
 };
 
 /* ---------- Pure functions ---------- */
@@ -235,6 +236,7 @@ const STARTS = ['clock', 'checker', 'standby'];
 const WEIGHTS = [100, 300, 600];
 const ANIM_LIST = ['off', 'slide', 'flip', 'blur', 'weight', 'roll', 'pop', 'focus', 'split'];
 const FACES = ['plain', 'cards'];
+const OUT_MINS = [15, 20, 30, 45, 60]; // Settings: assume a waiting car is out after this many minutes
 
 function checksum(s) {
   let h = 7;
@@ -249,7 +251,7 @@ function encodeSettings(s) {
     r.tiers[2].max, r.tiers[2].price, r.day,
     s.warn, s.autoClear, LANGS.indexOf(s.lang), WEIGHTS.indexOf(s.weight),
     +s.daylight, STARTS.indexOf(s.start), +s.keepOn, +s.dim, s.dimStart, s.dimEnd, +s.drift,
-    ANIM_LIST.indexOf(s.anim), FACES.indexOf(s.face), +s.motion, +s.sbPanel,
+    ANIM_LIST.indexOf(s.anim), FACES.indexOf(s.face), +s.motion, +s.sbPanel, s.assumeOut,
   ];
   const body = nums.map((n) => Math.round(n * 100).toString(36)).join('.');
   return 'PC1-' + body + '-' + checksum(body);
@@ -261,19 +263,22 @@ function decodeSettings(code) {
     if (!m || checksum(m[1]) !== m[2]) return null;
     const n = m[1].split('.').map((x) => parseInt(x, 36) / 100);
     // 18 numbers: code from before clock animations; 21: with them;
-    // 22: with the StandBy panel shown or hidden. Older codes show the panel.
-    if (![18, 21, 22].includes(n.length) || n.some((x) => !isFinite(x))) return null;
+    // 22: with the StandBy panel shown or hidden; 23: with the minutes before
+    // a waiting car counts as out. Older codes show the panel and use 60 min.
+    if (![18, 21, 22, 23].includes(n.length) || n.some((x) => !isFinite(x))) return null;
     if (n.length === 18) n.push(ANIM_LIST.indexOf('slide'), 0, 1);
     if (n.length === 21) n.push(1);
+    if (n.length === 22) n.push(DEFAULT_SETTINGS.assumeOut);
     const s = {
       rates: { tiers: [{ max: n[0], price: n[1] }, { max: n[2], price: n[3] }, { max: n[4], price: n[5] }], day: n[6] },
       warn: n[7], autoClear: n[8], lang: LANGS[n[9]], weight: WEIGHTS[n[10]],
       daylight: !!n[11], start: STARTS[n[12]], keepOn: !!n[13], dim: !!n[14],
       dimStart: n[15], dimEnd: n[16], drift: !!n[17],
-      anim: ANIM_LIST[n[18]], face: FACES[n[19]], motion: !!n[20], sbPanel: !!n[21],
+      anim: ANIM_LIST[n[18]], face: FACES[n[19]], motion: !!n[20], sbPanel: !!n[21], assumeOut: n[22],
     };
     if (!validateRates(s.rates) || !s.lang || !s.weight || !s.start || !s.anim || !s.face) return null;
     if (![5, 10, 15, 30].includes(s.warn) || ![0, 15, 30, 60].includes(s.autoClear)) return null;
+    if (!OUT_MINS.includes(s.assumeOut)) return null;
     if (!(s.dimStart >= 0 && s.dimStart < 1440 && s.dimEnd >= 0 && s.dimEnd < 1440)) return null;
     return s;
   } catch (e) { return null; }
@@ -383,19 +388,28 @@ function valetTimes(x) {
   x.times.length = x.tickets.length;
   return x.times;
 }
+// And at the same place in outs[], when the cashier marked that car out
+// (0 = not marked: still waiting, until the app assumes it went out).
+function valetOuts(x) {
+  if (!Array.isArray(x.outs)) x.outs = [];
+  while (x.outs.length < x.tickets.length) x.outs.push(0);
+  x.outs.length = x.tickets.length;
+  return x.outs;
+}
 // Puts ticket t on a row by its time; with no time, at place i (or the end)
-function valetPut(x, t, when, i) {
-  const times = valetTimes(x);
+function valetPut(x, t, when, i, out) {
+  const times = valetTimes(x), outs = valetOuts(x);
   let at = i == null ? x.tickets.length : Math.min(i, x.tickets.length);
   if (when) { at = times.findIndex((w) => w > when); if (at < 0) at = x.tickets.length; }
   x.tickets.splice(at, 0, t);
   times.splice(at, 0, when || 0);
+  outs.splice(at, 0, out || 0);
 }
-// Takes the ticket at place i off a row; returns its time
+// Takes the ticket at place i off a row; returns [its time, when it went out]
 function valetTake(x, i) {
-  const times = valetTimes(x);
+  const times = valetTimes(x), outs = valetOuts(x);
   x.tickets.splice(i, 1);
-  return times.splice(i, 1)[0] || 0;
+  return [times.splice(i, 1)[0] || 0, outs.splice(i, 1)[0] || 0];
 }
 // When ticket t (on row id) was sent for, or 0
 function valetTime(sh, id, t) {
@@ -409,7 +423,7 @@ function valetTime(sh, id, t) {
 function valetJoin(sh, id, name, now) {
   const s = valetClone(sh);
   if (s.v[id]) Object.assign(s.v[id], { status: 'ready', since: 0 });
-  else { s.v[id] = { name, tickets: [], times: [], status: 'ready', since: 0, at: now }; s.order.push(id); }
+  else { s.v[id] = { name, tickets: [], times: [], outs: [], status: 'ready', since: 0, at: now }; s.order.push(id); }
   s.line = s.line.filter((x) => x !== id).concat(id);
   return s;
 }
@@ -510,8 +524,8 @@ function valetChange(sh, t, to, now, from) {
   if (!from || from === to || !sh.v[to] || !sh.v[from] || !sh.v[from].tickets.includes(t)) return sh;
   const s = valetClone(sh);
   const f = s.v[from];
-  const when = valetTake(f, f.tickets.lastIndexOf(t)); // the newest one is the car just sent
-  valetPut(s.v[to], t, when);
+  const [when, out] = valetTake(f, f.tickets.lastIndexOf(t)); // the newest one is the car just sent
+  valetPut(s.v[to], t, when, null, out);
   Object.assign(s.v[to], { status: 'ready', since: 0 });
   let line = s.line.filter((id) => id !== from && id !== to);
   if (f.status === 'ready') line = [from].concat(line);
@@ -529,7 +543,61 @@ function valetMove(sh, t, to, from, i) {
   const at = i != null && sh.v[from].tickets[i] === t ? i : sh.v[from].tickets.indexOf(t);
   if (at < 0) return sh;
   const s = valetClone(sh);
-  valetPut(s.v[to], t, valetTake(s.v[from], at), at);
+  const [when, out] = valetTake(s.v[from], at);
+  valetPut(s.v[to], t, when, at, out);
+  return s;
+}
+
+/* Waiting cars: who came first. Every car sent waits for its customer until
+   the cashier taps Out, or until it has waited maxMin minutes (Settings,
+   "Assume a car is out"), when the app assumes it went out. The cashier never
+   has to tap anything for the order to be right: it's the order the cars were
+   sent for. Cars stay on the sheet either way. */
+
+// Cars waiting, oldest first: each { t, id, i, at } (row id, place i on it,
+// time sent). Cars with no known time (saves from v5) never wait.
+function valetWaiting(sh, now, maxMin) {
+  const w = [];
+  if (!sh) return w;
+  Object.keys(sh.v).forEach((id) => {
+    const x = sh.v[id], times = x.times || [], outs = x.outs || [];
+    x.tickets.forEach((t, i) => {
+      const at = times[i] || 0;
+      if (at && !outs[i] && now - at < maxMin * MIN) w.push({ t, id, i, at });
+    });
+  });
+  return w.sort((a, b) => a.at - b.at);
+}
+
+// Marks cars out: each pick is { id, i, t } (t must still be at place i)
+function valetOut(sh, picks, now) {
+  const ok = (picks || []).filter((p) => p && sh.v[p.id] && sh.v[p.id].tickets[p.i] === p.t);
+  if (!ok.length) return sh;
+  const s = valetClone(sh);
+  ok.forEach((p) => { valetOuts(s.v[p.id])[p.i] = now || 1; });
+  return s;
+}
+
+// "Out, with the ones before it": this car and every car waiting longer
+function valetOutUpTo(sh, id, i, now, maxMin) {
+  const w = valetWaiting(sh, now, maxMin);
+  const k = w.findIndex((c) => c.id === id && c.i === i);
+  return k < 0 ? sh : valetOut(sh, w.slice(0, k + 1), now);
+}
+
+// Give a waiting car to someone else (helpers are valets too). It moves to
+// their row with its time, so it keeps its place in the waiting order, and
+// they go to the end of the line like after any car (back from a break if
+// they were on one). The valet who had it keeps their spot.
+function valetGive(sh, from, i, to) {
+  const f = sh.v[from], x = sh.v[to];
+  if (!f || !x || from === to || x.status === 'gone' || f.tickets[i] == null) return sh;
+  const s = valetClone(sh);
+  const t = s.v[from].tickets[i];
+  const [when, out] = valetTake(s.v[from], i);
+  valetPut(s.v[to], t, when, null, out);
+  Object.assign(s.v[to], { status: 'ready', since: 0 });
+  s.line = s.line.filter((y) => y !== to).concat(to);
   return s;
 }
 
@@ -571,12 +639,14 @@ function valetLoad(saved) {
     Object.keys(sh.v).forEach((id) => {
       const x = sh.v[id];
       if (!isId(id) || !x || typeof x.name !== 'string') return;
-      const tk = (Array.isArray(x.tickets) ? x.tickets : []).map((t, i) => [String(t), Number((x.times || [])[i]) || 0])
+      const tk = (Array.isArray(x.tickets) ? x.tickets : [])
+        .map((t, i) => [String(t), Number((x.times || [])[i]) || 0, Number((x.outs || [])[i]) || 0])
         .filter((p) => /^\d{1,6}$/.test(p[0]));
       s.v[id] = {
         name: x.name.slice(0, 20),
         tickets: tk.map((p) => p[0]),
         times: tk.map((p) => p[1]), // saves from v5 have no times: 0 = not known
+        outs: tk.map((p) => p[2]), // saves before v9 have none: 0 = not marked out
         status: ['break', 'gone'].includes(x.status) ? x.status : 'ready', // v5/v6 'run' is now just ready
         since: Number(x.since) || 0,
         at: Number(x.at) || 0,
@@ -601,7 +671,7 @@ if (typeof module !== 'undefined' && module.exports) {
     encodeSettings, decodeSettings, inNightWindow, DEFAULT_RATES, DEFAULT_SETTINGS, swipeDir,
     drawerPrices, drawerRows, drawerTotal, migrateDrawerCounts,
     valetShift, valetNext, valetSkipped, valetOwner, valetTime, valetJoin, valetUnjoin, valetSend,
-    valetSendTo, valetStale, valetReorder,
+    valetSendTo, valetStale, valetReorder, valetWaiting, valetOut, valetOutUpTo, valetGive, OUT_MINS,
     valetSkip, valetToggle, valetLeave, valetChange, valetMove, valetInitials, valetClash,
     valetLoad, ordinal, nameList,
   };
@@ -1271,6 +1341,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
           seg('lang', [['both', 'EN + ES'], ['en', 'EN'], ['es', 'ES']]) + '</div>' +
       '</div></section>' +
 
+      '<section class="group"><h2>Valets</h2><div class="card">' +
+        '<div class="row col">' + head('Assume a car is out', 'After it waits this long') +
+          seg('assumeOut', OUT_MINS.map((m) => [m, m + ' min'])) +
+          '<p class="row-sub">Cars you don’t tap Out leave Waiting after this. They stay on the sheet.</p></div>' +
+      '</div></section>' +
+
       '<section class="group"><h2>Look</h2><div class="card">' +
         '<div class="row col">' + head('Clock weight') +
           seg('weight', [[100, '<span class="w-sample" style="font-weight:100">5:17</span>', '<span class="w-name">Hairline</span>'],
@@ -1544,7 +1620,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
   })();
   // Screen-only state: typed digits, duplicate warning, undo, open sheet, forms
   const vui = { d: '', dup: '', prev: null, sheet: null, who: null, pick: null,
-    nm: '', ini: '', siAdd: false, siEdit: false, q: '', moved: null, confirmNew: false };
+    nm: '', ini: '', siAdd: false, siEdit: false, q: '', moved: null, confirmNew: false,
+    tab: 'line', tabShown: 'line', car: null, note: null };
+  // Waiting cars: a wait of this many minutes or more shows in orange
+  const W_LATE = 10;
   function saveValets() {
     try { localStorage.setItem(VALET_KEY, JSON.stringify({ roster: vs.roster, shift: vs.shift, sent: vs.sent })); } catch (e) { /* ignore */ }
   }
@@ -1585,6 +1664,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
     const owner = vui.d ? valetOwner(s, vui.d) : null;
     const isDup = !!owner && vui.dup === vui.d;
     const sent = vSent();
+    const now = Date.now(), wait = valetWaiting(s, now, settings.assumeOut);
+    // Out or Give just now: its message and Undo last until the next change to the shift
+    const note = vui.note && vui.note.after === vs.shift ? vui.note : null;
 
     $('#v-today').textContent = shiftLabel(s.start);
 
@@ -1614,19 +1696,33 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
 
     let msg = vui.d ? '' : 'Type the number on the customer’s ticket.', cls = ''; // the list header says what to do once typed
     if (isDup) { msg = '#' + vui.d + ' is already on ' + v[owner].name + '’s row. Send again to use it anyway.'; cls = 'dup'; }
+    else if (note) { msg = note.text; cls = note.cls; }
     else if (sent) { msg = 'Write ' + sent.id + ' on #' + sent.t; cls = 'sent'; }
     else if (!nextId) msg = here.length ? 'Tap Back when a valet returns.' : 'Tap Add valet when someone gets here.';
     $('#v-msg').innerHTML = '<span class="v-msg-text ' + cls + '">' + esc(msg) + '</span>' +
-      (sent && !isDup ? '<button class="pill chip v-mini" data-v="change" aria-label="Change who got #' + sent.t + '">Change</button>' : '') +
-      (sent && vui.prev && !isDup ? '<button class="pill chip v-mini" data-v="undo">Undo</button>' : '');
+      (note && !isDup ? '<button class="pill chip v-mini" data-v="nundo">Undo</button>' : '') +
+      (sent && !note && !isDup ? '<button class="pill chip v-mini" data-v="change" aria-label="Change who got #' + sent.t + '">Change</button>' : '') +
+      (sent && !note && vui.prev && !isDup ? '<button class="pill chip v-mini" data-v="undo">Undo</button>' : '');
 
-    // With a number typed, any valet can be tapped to send them
-    const picking = !!vui.d && here.length > 0;
-    $('#v-count').textContent = picking ? 'Or tap who’s taking it' : 'In line · ' + here.length + ' here';
+    // Line or Waiting. With a number typed, any valet in the line can be tapped to send them.
+    const tab = vui.tab, picking = tab === 'line' && !!vui.d && here.length > 0;
+    const tl = $('#v-tabs [data-vtab="line"]'), tw = $('#v-tabs [data-vtab="wait"]');
+    tl.textContent = 'Line · ' + here.length; tl.setAttribute('aria-pressed', tab === 'line');
+    tw.textContent = 'Waiting · ' + wait.length; tw.setAttribute('aria-pressed', tab === 'wait');
+    $('#v-count').textContent = tab === 'wait' ? (wait.length ? 'Oldest first' : '') : picking ? 'Or tap a valet' : '';
     $('#v-count').classList.toggle('on', picking);
-    const order = s.line.concat(here.filter((id) => v[id].status === 'break'));
+    $('#v-add').hidden = tab === 'wait' || picking;
+    fitHeadNote();
     const rowsEl = $('#v-rows');
-    const keep = rowsEl.scrollTop;
+    const keep = vui.tabShown === tab ? rowsEl.scrollTop : 0; // a new tab starts at the top
+    vui.tabShown = tab;
+    if (tab === 'wait') {
+      rowsEl.innerHTML = wait.length ? wait.map((c, k) => waitRow(c, k, wait, now)).join('')
+        : '<p class="v-empty">Nobody is waiting. Cars you send show up here, oldest first.</p>';
+      rowsEl.scrollTop = keep;
+      return;
+    }
+    const order = s.line.concat(here.filter((id) => v[id].status === 'break'));
     rowsEl.innerHTML = order.length ? order.map((id, i) => {
       const x = v[id], st = x.status, up = id === nextId, sk = skipped.includes(id), n = x.tickets.length;
       let rsub = 'Ready', rcls = '';
@@ -1650,6 +1746,62 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
     rowsEl.scrollTop = keep;
   }
 
+  // A waiting car: its place in the order, whose it is, how long it has waited, and Out.
+  // "after #204": that valet has an older car to get first.
+  const waitFor = (m) => m < 1 ? 'Now' : m + ' min';
+  const carKey = (c) => ' data-cid="' + c.id + '" data-ci="' + c.i + '" data-ct="' + c.t + '"';
+  function waitRow(c, k, wait, now) {
+    const m = Math.floor((now - c.at) / MIN);
+    const older = wait.slice(0, k).filter((o) => o.id === c.id);
+    const sub = nameOf(c.id) + (older.length ? ' · after #' + older[older.length - 1].t : '');
+    return '<div class="v-row w-row">' +
+      '<span class="v-pos">' + (k + 1) + '</span>' +
+      '<button class="v-who" data-w="open"' + carKey(c) + ' aria-label="#' + c.t + ', ' + esc(sub) + ', ' +
+        (m < 1 ? 'just sent' : 'waiting ' + m + ' min') + '. More options">' +
+        '<span class="v-badge">' + c.id + '</span>' +
+        '<span class="v-nm"><span class="w-t">#' + c.t + '</span>' +
+          '<span class="w-wait' + (m >= W_LATE ? ' late' : '') + '">' + waitFor(m) + '</span>' +
+          '<span class="v-sub">' + esc(sub) + '</span></span></button>' +
+      '<button class="v-act" data-w="out"' + carKey(c) + ' aria-label="#' + c.t + ' is out">Out</button></div>';
+  }
+  const carOf = (b) => ({ id: b.dataset.cid, i: +b.dataset.ci, t: b.dataset.ct });
+  // The car whose sheet is open, if it's still on that row
+  function vCar() {
+    const c = vui.car, x = c && vShift().v[c.id];
+    return x && x.tickets[c.i] === c.t ? c : null;
+  }
+  // Out and Give: the shift changes, with a message and Undo
+  function vNote(ns, text, cls, before) {
+    vui.prev = null; vui.dup = '';
+    setShift(ns);
+    vui.note = { text, cls, before, after: vs.shift };
+  }
+  function vOut(ns, text) {
+    const s = vShift();
+    if (ns !== s) vNote(ns, text, 'note', { shift: s, sent: vs.sent });
+    vCloseOver(); renderValets();
+    if (ns !== s) fx($('#v-msg'), 'fx-focus');
+  }
+  function vNoteUndo() {
+    const n = vui.note;
+    if (!n || n.after !== vs.shift) return;
+    vs.sent = n.before.sent;
+    setShift(n.before.shift);
+    vui.note = null;
+    renderValets();
+  }
+  // The car goes to `to`, who is in today's shift by now. before: to undo it all.
+  function vGiveTo(to, before) {
+    const c = vCar(), s = vShift();
+    const ns = c ? valetGive(s, c.id, c.i, to) : s;
+    if (ns === s) { vCloseOver(); renderValets(); return; }
+    if (vs.sent && vs.sent.id === c.id && vs.sent.t === c.t) vs.sent = { id: to, t: c.t }; // Change follows the car
+    vNote(ns, 'Write ' + to + ' on #' + c.t, 'sent', before);
+    vCloseOver(); renderValets(); fx($('#v-msg'), 'fx-focus');
+  }
+  // "#204 and #3301", or "#204, #3301 and 5 more"
+  const tList = (cs) => cs.length > 3 ? '#' + cs[0].t + ', #' + cs[1].t + ' and ' + (cs.length - 2) + ' more' : nameList(cs.map((c) => '#' + c.t));
+
   // The up-next name shrinks to fit beside Skip (down to 60%); only a very long name then ends in "…"
   function fitUpName() {
     const el = document.querySelector('#v-up .v-up-name');
@@ -1659,7 +1811,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
     const full = parseFloat(getComputedStyle(el).fontSize);
     el.style.fontSize = Math.max(full * 0.6, Math.floor(full * el.clientWidth / el.scrollWidth)) + 'px';
   }
-  window.addEventListener('resize', () => { if (state.view === 'valets') fitUpName(); });
+  // "Oldest first" and "Or tap a valet" are only hints: on a narrow screen they don't show rather than end in "…"
+  function fitHeadNote() {
+    const el = $('#v-count');
+    el.classList.remove('nofit');
+    if (el.getClientRects().length && el.scrollWidth > el.clientWidth) el.classList.add('nofit');
+  }
+  window.addEventListener('resize', () => { if (state.view === 'valets') { fitUpName(); fitHeadNote(); } });
 
   /* ----- Line: press and hold a valet for half a second, then drag to change the order ----- */
 
@@ -1791,7 +1949,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
   $('#valets').addEventListener('click', (ev) => {
     const b = ev.target.closest('button');
     if (!b) return;
-    if (b.dataset.v === 'skip') { vui.prev = null; vui.dup = ''; setShift(valetSkip(vShift())); renderValets(); }
+    if (b.dataset.vtab) { vui.tab = b.dataset.vtab; renderValets(); }
+    else if (b.dataset.w === 'open') { vui.car = carOf(b); vui.sheet = 'car'; renderVOver(); }
+    else if (b.dataset.w === 'out') { const c = carOf(b); vOut(valetOut(vShift(), [c], Date.now()), '#' + c.t + ' is out.'); }
+    else if (b.dataset.v === 'nundo') vNoteUndo();
+    else if (b.dataset.v === 'skip') { vui.prev = null; vui.dup = ''; setShift(valetSkip(vShift())); renderValets(); }
     else if (b.dataset.v === 'change') { vui.sheet = 'pick'; renderVOver(); }
     else if (b.dataset.v === 'undo') vUndo();
     else if (b.dataset.sendto) vSend(b.dataset.sendto);
@@ -1829,6 +1991,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
     if (btn) { btn.disabled = !f.ok; if (btnText) btn.textContent = btnText(f); }
   }
   const addText = (f) => 'Add ' + (f.nm || 'valet') + ' to the line';
+  const giveText = (f) => 'Add ' + (f.nm || 'them') + ' and give #' + (vui.car ? vui.car.t : '');
 
   function renderVOver() {
     const el = $('#v-over'), s = vShift(), v = s.v;
@@ -1869,6 +2032,37 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
           '<span class="v-opt-note">' + (st === 'ready' ? 'Comes off the line until you tap Back.' : 'Goes to the end of the line.') + '</span>', 'col') +
         opt('data-o="leave"', '<span class="v-opt-main">Left for the day</span><span class="v-opt-note">Comes off the line. Their cars stay on the sheet.</span>', 'col danger') +
         cancel;
+    } else if (vui.sheet === 'car' && vCar()) {
+      // A waiting car: give it to someone else, or mark it out (with the ones before it)
+      const c = vCar(), w = valetWaiting(s, Date.now(), settings.assumeOut);
+      const k = w.findIndex((x) => x.id === c.id && x.i === c.i), before = k > 0 ? w.slice(0, k) : [];
+      const m = k >= 0 ? Math.floor((Date.now() - w[k].at) / MIN) : 0;
+      const col = (o, main, note) => opt('data-o="' + o + '"', '<span class="v-opt-main">' + main + '</span><span class="v-opt-note">' + note + '</span>', 'col');
+      h = '<div class="v-p-car"><span class="v-p-title">#' + c.t + '</span><span class="v-p-sub">' + esc(v[c.id].name) + ' has it' +
+          (k >= 0 ? ' · came ' + ordinal(k + 1) + ' · ' + (m < 1 ? 'just sent' : 'waiting ' + m + ' min') : '') + '</span></div>' +
+        col('give', 'Give to someone else', 'Another valet takes it.' + (k >= 0 ? ' It stays ' + ordinal(k + 1) + ' in order.' : '')) +
+        (k >= 0 ? col('out1', 'Out', 'The car is with its customer.') : '') +
+        (before.length ? col('outupto', 'Out, with the ' + before.length + ' before it', esc(tList(before)) + (before.length === 1 ? ' is' : ' are') + ' out too.') : '') +
+        cancel;
+    } else if (vui.sheet === 'give' && vCar()) {
+      // Who's getting it: anyone today, a valet from the list, or someone new. Helpers are valets: they stay.
+      const c = vCar(), w = valetWaiting(s, Date.now(), settings.assumeOut);
+      const k = w.findIndex((x) => x.id === c.id && x.i === c.i);
+      const today = s.line.concat(Object.keys(v).filter((id) => v[id].status === 'break'));
+      const gone = s.order.filter((id) => v[id].status === 'gone');
+      const known = vs.roster.filter((r) => !v[r.id]);
+      const row = (attr, id, name, note, cur) => opt(attr + '="' + id + '" aria-label="' + (cur ? 'Keep #' + c.t + ' with ' : 'Give #' + c.t + ' to ') + esc(name) + '"',
+        vBadge(id, 'big') + '<span class="v-opt-main">' + esc(name) + '</span><span class="v-opt-note' + (cur ? ' cur' : '') + '">' + note + '</span>', cur ? 'cur' : '');
+      h = '<p class="v-p-title">Who’s getting #' + c.t + '?</p><p class="v-p-sub">' + (k >= 0 ? 'It stays ' + ordinal(k + 1) + ' in order. ' : '') +
+          'Whoever takes it goes to the end of the line.</p>' +
+        today.map((id) => {
+          const n = w.filter((x) => x.id === id).length;
+          return row('data-give', id, v[id].name, id === c.id ? 'Has it now' : v[id].status === 'break' ? 'On break' : n ? n + ' waiting' : 'Free', id === c.id);
+        }).join('') +
+        (gone.length ? '<p class="v-p-head">Left earlier today</p>' + gone.map((id) => row('data-giveback', id, v[id].name, 'Joins the line')).join('') : '') +
+        (known.length ? '<p class="v-p-head">Your valets</p>' + known.map((r) => row('data-giveknown', r.id, r.name, 'Joins the line')).join('') : '') +
+        '<p class="v-p-head">Someone new: joins the line and stays</p>' + vFormHtml('vg') +
+        '<button class="v-primary" id="vg-go" data-o="givenew"' + (vForm().ok ? '' : ' disabled') + '>' + esc(giveText(vForm())) + '</button>' + cancel;
     } else if (vui.sheet === 'add') {
       const gone = s.order.filter((id) => v[id].status === 'gone');
       const known = vs.roster.filter((r) => !v[r.id]);
@@ -1893,7 +2087,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
     el.innerHTML = '<div class="v-panel" role="dialog" aria-modal="true" aria-label="' + label + '">' + h + '</div>';
     if (el.hidden) { el.hidden = false; fx(el.firstChild, 'fx-sheet'); }
   }
-  function vCloseOver() { vui.sheet = null; vui.who = null; vui.pick = null; renderVOver(); }
+  function vCloseOver() { vui.sheet = null; vui.who = null; vui.pick = null; vui.car = null; renderVOver(); }
 
   const over = $('#v-over');
   over.addEventListener('click', (ev) => {
@@ -1917,6 +2111,15 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
         vui.moved = { t, to }; vui.q = ''; $('#vs-q').value = ''; vui.prev = null;
       }
       vCloseOver(); renderVSheet();
+    } else if (b.dataset.give) {
+      vGiveTo(b.dataset.give, { shift: s, sent: vs.sent }); // the one who has it: nothing changes
+    } else if (b.dataset.giveback) {
+      const before = { shift: s, sent: vs.sent };
+      setShift(valetJoin(s, b.dataset.giveback, s.v[b.dataset.giveback].name, now));
+      vGiveTo(b.dataset.giveback, before);
+    } else if (b.dataset.giveknown) {
+      const before = { shift: s, sent: vs.sent }, r = vs.roster.find((x) => x.id === b.dataset.giveknown);
+      if (r) { vJoin(r.id, r.name); vGiveTo(r.id, before); } else vCloseOver();
     } else if (b.dataset.back) {
       setShift(valetJoin(s, b.dataset.back, s.v[b.dataset.back].name, now));
       vCloseOver(); renderValets();
@@ -1926,6 +2129,23 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
       vCloseOver(); renderValets();
     } else switch (b.dataset.o) {
       case 'close': vCloseOver(); break;
+      case 'give': vui.sheet = 'give'; vui.nm = ''; vui.ini = ''; renderVOver(); break;
+      case 'out1': { const c = vCar(); if (c) vOut(valetOut(s, [c], now), '#' + c.t + ' is out.'); break; }
+      case 'outupto': {
+        const c = vCar();
+        if (!c) break;
+        const k = valetWaiting(s, now, settings.assumeOut).findIndex((x) => x.id === c.id && x.i === c.i);
+        vOut(valetOutUpTo(s, c.id, c.i, now, settings.assumeOut), (k + 1) + ' cars are out.');
+        break;
+      }
+      case 'givenew': {
+        const f = vForm();
+        if (!f.ok) return;
+        const before = { shift: s, sent: vs.sent }, to = vui.ini;
+        vJoin(to, f.nm); vui.nm = ''; vui.ini = '';
+        vGiveTo(to, before);
+        break;
+      }
       case 'keep': setShift(Object.assign(valetClone(s), { kept: now })); vCloseOver(); break;
       case 'newshift': vNewShift(); break;
       case 'toggle': vui.prev = null; setShift(valetToggle(s, vui.who, now)); vCloseOver(); renderValets(); break;
@@ -1959,13 +2179,18 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
     } else return false;
     return true;
   }
-  over.addEventListener('input', (ev) => { if (vFormInput(ev.target)) vFormUpdate('va', addText); });
+  over.addEventListener('input', (ev) => {
+    if (!vFormInput(ev.target)) return;
+    if (vui.sheet === 'give') vFormUpdate('vg', giveText); else vFormUpdate('va', addText);
+  });
   over.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape') { if (vui.sheet !== 'stale') vCloseOver(); return; }
     if (ev.key !== 'Enter') return;
     ev.preventDefault();
-    if (ev.target.id === 'va-nm') $('#va-ini').focus();
-    else if (ev.target.id === 'va-ini') { if (vForm().ok) $('#va-go').click(); else ev.target.blur(); }
+    const pre = (ev.target.id || '').slice(0, 2);
+    if (!['va', 'vg'].includes(pre)) return;
+    if (ev.target.id === pre + '-nm') $('#' + pre + '-ini').focus();
+    else if (ev.target.id === pre + '-ini') { if (vForm().ok) $('#' + pre + '-go').click(); else ev.target.blur(); }
   });
 
   // Keeps the bottom sheet above the iPhone keyboard
@@ -2116,7 +2341,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
   // Clears the sheet and the line; the list of valets stays
   function vNewShift() {
     vs.shift = null; vs.sent = null; saveValets();
-    Object.assign(vui, { d: '', dup: '', prev: null, q: '', moved: null, confirmNew: false });
+    Object.assign(vui, { d: '', dup: '', prev: null, q: '', moved: null, confirmNew: false, note: null, car: null });
     $('#vs-q').value = '';
     show('vsignin');
   }
