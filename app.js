@@ -27,6 +27,7 @@ const DEFAULT_SETTINGS = {
   anim: 'slide',     // clock digit animation, see ANIM_LIST
   face: 'plain',     // plain | cards
   motion: true,      // screen changes, customer view, price rows, StandBy
+  sbPanel: true,     // StandBy: prices and Check ticket shown (swipe down hides them)
 };
 
 /* ---------- Pure functions ---------- */
@@ -213,6 +214,20 @@ function validateRates(r) {
   return ok(r.day);
 }
 
+/* ---------- StandBy swipe ---------- */
+
+// Which way a finger moved, from (x0,y0) to (x1,y1), on a screen h px tall:
+// 'up', 'down', or '' when it isn't a swipe. A swipe moves at least 40 px up
+// or down, more than sideways. One that starts within 40 px of the bottom
+// edge is left to the iPhone's swipe-up-to-go-home gesture.
+const SWIPE_MIN = 40;
+function swipeDir(x0, y0, x1, y1, h) {
+  if (![x0, y0, x1, y1, h].every(Number.isFinite) || y0 > h - SWIPE_MIN) return '';
+  const dx = x1 - x0, dy = y1 - y0;
+  if (Math.abs(dy) < SWIPE_MIN || Math.abs(dy) <= Math.abs(dx)) return '';
+  return dy > 0 ? 'down' : 'up';
+}
+
 /* ---------- Settings code: short text, checksummed ---------- */
 
 const LANGS = ['both', 'en', 'es'];
@@ -234,7 +249,7 @@ function encodeSettings(s) {
     r.tiers[2].max, r.tiers[2].price, r.day,
     s.warn, s.autoClear, LANGS.indexOf(s.lang), WEIGHTS.indexOf(s.weight),
     +s.daylight, STARTS.indexOf(s.start), +s.keepOn, +s.dim, s.dimStart, s.dimEnd, +s.drift,
-    ANIM_LIST.indexOf(s.anim), FACES.indexOf(s.face), +s.motion,
+    ANIM_LIST.indexOf(s.anim), FACES.indexOf(s.face), +s.motion, +s.sbPanel,
   ];
   const body = nums.map((n) => Math.round(n * 100).toString(36)).join('.');
   return 'PC1-' + body + '-' + checksum(body);
@@ -245,15 +260,17 @@ function decodeSettings(code) {
     const m = /^PC1-([0-9a-z.]+)-([0-9a-z]{2})$/.exec(String(code).trim().toLowerCase().replace(/^pc1/, 'PC1'));
     if (!m || checksum(m[1]) !== m[2]) return null;
     const n = m[1].split('.').map((x) => parseInt(x, 36) / 100);
-    // 18 numbers: code from before clock animations; 21: with them
-    if ((n.length !== 18 && n.length !== 21) || n.some((x) => !isFinite(x))) return null;
+    // 18 numbers: code from before clock animations; 21: with them;
+    // 22: with the StandBy panel shown or hidden. Older codes show the panel.
+    if (![18, 21, 22].includes(n.length) || n.some((x) => !isFinite(x))) return null;
     if (n.length === 18) n.push(ANIM_LIST.indexOf('slide'), 0, 1);
+    if (n.length === 21) n.push(1);
     const s = {
       rates: { tiers: [{ max: n[0], price: n[1] }, { max: n[2], price: n[3] }, { max: n[4], price: n[5] }], day: n[6] },
       warn: n[7], autoClear: n[8], lang: LANGS[n[9]], weight: WEIGHTS[n[10]],
       daylight: !!n[11], start: STARTS[n[12]], keepOn: !!n[13], dim: !!n[14],
       dimStart: n[15], dimEnd: n[16], drift: !!n[17],
-      anim: ANIM_LIST[n[18]], face: FACES[n[19]], motion: !!n[20],
+      anim: ANIM_LIST[n[18]], face: FACES[n[19]], motion: !!n[20], sbPanel: !!n[21],
     };
     if (!validateRates(s.rates) || !s.lang || !s.weight || !s.start || !s.anim || !s.face) return null;
     if (![5, 10, 15, 30].includes(s.warn) || ![0, 15, 30, 60].includes(s.autoClear)) return null;
@@ -433,6 +450,23 @@ function valetStale(sh, now) {
 
 // Passes over the valet up next for this car only; they keep their spot.
 // Skipping everyone starts over from the front.
+// The cashier moves valet id to place `to` in the line (0 = front), by
+// dragging or with Move up / Move down. The line is who gets cars next, so
+// who is up next follows the new order. Skips are cleared: the order was just
+// set by hand, so the front of the line is up next. Valets not in the line
+// (on break, left for the day) can't be moved.
+function valetReorder(sh, id, to) {
+  const from = sh.line.indexOf(id);
+  if (from < 0 || !Number.isInteger(to)) return sh;
+  const at = Math.max(0, Math.min(to, sh.line.length - 1));
+  if (at === from) return sh;
+  const s = valetClone(sh);
+  s.line.splice(from, 1);
+  s.line.splice(at, 0, id);
+  s.skip = [];
+  return s;
+}
+
 function valetSkip(sh) {
   const id = valetNext(sh);
   if (!id) return sh;
@@ -564,10 +598,10 @@ if (typeof module !== 'undefined' && module.exports) {
     fee, resolveEntry, nextIncrease, change, minutesParked, windows, formatWhen,
     formatTime, formatDuration, formatTicketDate, formatLongDate, formatSince,
     paidOptions, tierLabels, validateRates,
-    encodeSettings, decodeSettings, inNightWindow, DEFAULT_RATES, DEFAULT_SETTINGS,
+    encodeSettings, decodeSettings, inNightWindow, DEFAULT_RATES, DEFAULT_SETTINGS, swipeDir,
     drawerPrices, drawerRows, drawerTotal, migrateDrawerCounts,
     valetShift, valetNext, valetSkipped, valetOwner, valetTime, valetJoin, valetUnjoin, valetSend,
-    valetSendTo, valetStale,
+    valetSendTo, valetStale, valetReorder,
     valetSkip, valetToggle, valetLeave, valetChange, valetMove, valetInitials, valetClash,
     valetLoad, ordinal, nameList,
   };
@@ -807,7 +841,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
     });
     syncNowClock();
     $('#date').textContent = now.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
-    $('#sb-date').textContent = $('#date').textContent;
+    fitSbDate(now);
 
     const w = windows(now, settings.rates);
     // Timeline, top to bottom: now • $9 | tick | $11 | tick | $13 | tick | $26 | tick | $39 • earlier.
@@ -1540,7 +1574,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
 
   /* Line screen */
 
+  let vdrag = null; // a press on a line row: { id, row, active, ... } (see Line: press and hold)
   function renderValets() {
+    if (vdrag && vdrag.active) { vdrag.redraw = true; return; } // redrawn on drop
     const s = vShift(), v = s.v, ids = Object.keys(v);
     const here = ids.filter((id) => v[id].status !== 'gone');
     const skipped = valetSkipped(s);
@@ -1555,14 +1591,15 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
     let sub = here.length ? 'Everyone is on break' : 'Add valets as they get here';
     if (nextId) {
       sub = (skipped.length ? 'Skipped ' + nameList(skipped.map(nameOf)) + ' · ' : '') +
-        nextId + ' · ' + cars(v[nextId].tickets.length) +
-        (after.length ? ' · then ' + after.join(', ') : '');
+        nextId + ' · ' + cars(v[nextId].tickets.length);
     }
     $('#v-up').innerHTML =
       '<div class="v-up-top"><span class="v-cap">Up next</span><span>' + (nextId ? ordinal(v[nextId].tickets.length + 1) + ' car today' : '') + '</span></div>' +
       '<div class="v-up-row"><span class="v-up-name' + (nextId ? '' : ' none') + '">' + esc(nextId ? v[nextId].name : 'Nobody') + '</span>' +
         (nextId && s.line.length > 1 ? '<button class="pill chip v-mini" data-v="skip" aria-label="Skip ' + esc(v[nextId].name) + ' for this car">Skip</button>' : '') +
-      '</div><p class="v-up-sub">' + esc(sub) + '</p>';
+      '</div><p class="v-up-sub">' + esc(sub) +
+        (nextId && after.length ? '<span class="v-then"> · then ' + esc(after.join(', ')) + '</span>' : '') + '</p>';
+    fitUpName();
 
     const dg = $('#v-digits');
     dg.textContent = vui.d || '—';
@@ -1572,6 +1609,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
     send.disabled = !canSend;
     send.classList.toggle('dup', canSend && isDup);
     send.textContent = nextId ? 'Send ' + v[nextId].name + (isDup ? ' anyway' : '') : 'Send';
+    // No room for the name beside "anyway": it's right above in big type
+    if (isDup && canSend && send.getClientRects().length && send.scrollWidth > send.clientWidth) send.textContent = 'Send anyway';
 
     let msg = vui.d ? '' : 'Type the number on the customer’s ticket.', cls = ''; // the list header says what to do once typed
     if (isDup) { msg = '#' + vui.d + ' is already on ' + v[owner].name + '’s row. Send again to use it anyway.'; cls = 'dup'; }
@@ -1595,13 +1634,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
       else if (sk) rsub = 'Skipped for this car';
       else if (st === 'break') { rsub = 'On break · ' + vMins(x) + ' min'; rcls = 'brk'; }
       else if (!n) rsub = 'Just got here';
-      return '<div class="v-row">' +
+      return '<div class="v-row" data-row="' + id + '"' + (s.line.includes(id) ? ' data-line' : '') + '>' +
         '<span class="v-pos">' + (st === 'break' ? '' : i + 1) + '</span>' +
         '<button class="v-who" ' + (picking ? 'data-sendto="' + id + '" aria-label="Send ' + esc(x.name) + ' for #' + vui.d + '"'
           : 'data-who="' + id + '" aria-label="' + esc(x.name) + ', ' + esc(rsub) + ', ' + cars(n) + '. More options"') + '>' +
           '<span class="v-badge' + (up ? ' up' : '') + '">' + id + '</span>' +
           '<span class="v-nm"><span class="v-name' + (st === 'break' ? ' off' : '') + '">' + esc(x.name) + '</span>' +
-          '<span class="v-sub ' + rcls + '">' + esc(rsub) + '</span></span>' +
+          '<span class="v-sub ' + rcls + '">' + esc(rsub) + (up || rsub === 'Ready' ? '<span class="v-sub-cars"> · ' + cars(n) + '</span>' : '') + '</span></span>' +
           '<span class="v-cars">' + cars(n) + '</span></button>' +
         (picking
           ? '<button class="v-act send' + (isDup ? ' dup' : '') + '" data-sendto="' + id + '" aria-label="Send ' + esc(x.name) + ' for #' + vui.d + '">Send</button></div>'
@@ -1610,6 +1649,114 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
     }).join('') : '<p class="v-empty">Nobody yet. Tap Add valet as each one gets here.</p>';
     rowsEl.scrollTop = keep;
   }
+
+  // The up-next name shrinks to fit beside Skip (down to 60%); only a very long name then ends in "…"
+  function fitUpName() {
+    const el = document.querySelector('#v-up .v-up-name');
+    if (!el || !el.getClientRects().length) return;
+    el.style.fontSize = '';
+    if (el.scrollWidth <= el.clientWidth) return;
+    const full = parseFloat(getComputedStyle(el).fontSize);
+    el.style.fontSize = Math.max(full * 0.6, Math.floor(full * el.clientWidth / el.scrollWidth)) + 'px';
+  }
+  window.addEventListener('resize', () => { if (state.view === 'valets') fitUpName(); });
+
+  /* ----- Line: press and hold a valet for half a second, then drag to change the order ----- */
+
+  const V_HOLD = 500, V_SLOP = 8, V_EDGE = 44;
+  let vDragEnded = 0;
+  const vRows = $('#v-rows');
+  function vDragClear() {
+    if (!vdrag) return;
+    clearTimeout(vdrag.timer);
+    cancelAnimationFrame(vdrag.raf);
+    if (vdrag.rows) vdrag.rows.forEach((r) => { r.style.transform = ''; r.classList.remove('lifted'); });
+    vRows.classList.remove('dragging');
+  }
+  // Where the lifted row is, and which place it would drop into
+  function vDragLayout() {
+    const d = vdrag;
+    const lo = -d.from * d.pitch - d.pitch / 2, hi = (d.rows.length - 1 - d.from) * d.pitch + d.pitch / 2;
+    const dy = Math.max(lo, Math.min(hi, d.y - d.y0 + vRows.scrollTop - d.scroll0));
+    d.to = Math.max(0, Math.min(d.rows.length - 1, d.from + Math.round(dy / d.pitch)));
+    d.rows.forEach((r, i) => {
+      if (i === d.from) { r.style.transform = 'translateY(' + dy + 'px) scale(1.03)'; return; }
+      const shift = d.from < d.to && i > d.from && i <= d.to ? -d.pitch : d.to < d.from && i >= d.to && i < d.from ? d.pitch : 0;
+      r.style.transform = shift ? 'translateY(' + shift + 'px)' : '';
+    });
+  }
+  // Near the top or bottom of the list: scroll it, faster the closer to the edge.
+  // Only once the finger has moved since pickup, so holding a row that sits at
+  // the edge doesn't start scrolling by itself.
+  function vDragScroll() {
+    const d = vdrag;
+    if (!d || !d.active) return;
+    if (Math.abs(d.y - d.yLift) > V_SLOP) d.moved = true;
+    const r = vRows.getBoundingClientRect();
+    const v = !d.moved ? 0 : d.y < r.top + V_EDGE ? -(r.top + V_EDGE - d.y) : d.y > r.bottom - V_EDGE ? d.y - (r.bottom - V_EDGE) : 0;
+    if (v) {
+      const before = vRows.scrollTop;
+      vRows.scrollTop += Math.max(-12, Math.min(12, v / 4));
+      if (vRows.scrollTop !== before) vDragLayout();
+    }
+    d.raf = requestAnimationFrame(vDragScroll);
+  }
+  function vDragStart() {
+    const d = vdrag;
+    if (!d || !d.row.isConnected) { vdrag = null; return; }
+    d.rows = [...vRows.querySelectorAll('.v-row[data-line]')];
+    d.from = d.rows.indexOf(d.row);
+    if (d.from < 0) { vdrag = null; return; }
+    d.pitch = d.rows.length > 1 ? d.rows[1].offsetTop - d.rows[0].offsetTop : d.row.offsetHeight;
+    d.scroll0 = vRows.scrollTop; d.to = d.from; d.active = true; d.yLift = d.y; d.moved = false;
+    vRows.classList.add('dragging');
+    d.row.classList.add('lifted');
+    // Light buzz on Android; iPhone has no vibration for web pages, so it's skipped.
+    // Chrome only allows it after a real tap on the page (opening Valets is one).
+    try {
+      const ua = navigator.userActivation;
+      if (navigator.vibrate && (!ua || ua.hasBeenActive)) navigator.vibrate(10);
+    } catch (e) { /* skip quietly */ }
+    vDragLayout();
+    d.raf = requestAnimationFrame(vDragScroll);
+  }
+  function vDragEnd(drop) {
+    const d = vdrag;
+    if (!d) return;
+    const wasActive = d.active, id = d.id, to = d.to, from = d.from;
+    vDragClear();
+    vdrag = null;
+    if (!wasActive) return; // a quick tap: the click does what it always did
+    vDragEnded = Date.now(); // the release isn't also a tap
+    if (drop && to !== from) {
+      vui.prev = null; // like Skip and Break, a change to the line ends Undo
+      setShift(valetReorder(vShift(), id, to));
+    }
+    renderValets();
+  }
+  vRows.addEventListener('pointerdown', (ev) => {
+    if (!ev.isPrimary || (ev.pointerType === 'mouse' && ev.button !== 0)) return;
+    const row = ev.target.closest('.v-row[data-line]');
+    vDragClear(); vdrag = null;
+    if (!row) return;
+    vdrag = { id: row.dataset.row, row, x0: ev.clientX, y0: ev.clientY, y: ev.clientY, pid: ev.pointerId, active: false };
+    vdrag.timer = setTimeout(vDragStart, V_HOLD);
+  }, { passive: true });
+  window.addEventListener('pointermove', (ev) => {
+    const d = vdrag;
+    if (!d || ev.pointerId !== d.pid) return;
+    d.y = ev.clientY;
+    if (d.active) vDragLayout();
+    else if (Math.hypot(ev.clientX - d.x0, ev.clientY - d.y0) > V_SLOP) { vDragClear(); vdrag = null; } // moved before the hold: scrolling
+  }, { passive: true });
+  window.addEventListener('pointerup', (ev) => { if (vdrag && ev.pointerId === vdrag.pid) vDragEnd(true); }, { passive: true });
+  window.addEventListener('pointercancel', (ev) => { if (vdrag && ev.pointerId === vdrag.pid) vDragEnd(false); }, { passive: true });
+  // While dragging, the finger moves the row, not the list
+  vRows.addEventListener('touchmove', (ev) => { if (vdrag && vdrag.active) ev.preventDefault(); }, { passive: false });
+  vRows.addEventListener('contextmenu', (ev) => ev.preventDefault()); // Android long-press menu
+  vRows.addEventListener('click', (ev) => {
+    if (Date.now() - vDragEnded < 400) { ev.stopPropagation(); ev.preventDefault(); }
+  }, true);
 
   function vPress(k) {
     if (k === 'clear') { vui.d = ''; vui.dup = ''; }
@@ -1709,8 +1856,15 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
             (cur ? 'On the sheet now' : v[id].status === 'gone' ? 'Left' : '') + '</span>', cur ? 'cur' : '');
         }).join('') + cancel;
     } else if (vui.sheet === 'who' && v[vui.who]) {
-      const w = v[vui.who], st = w.status;
-      h = '<div class="v-p-who">' + vBadge(vui.who, 'huge') + '<span><span class="v-p-title">' + esc(w.name) + '</span><span class="v-p-sub">' + cars(w.tickets.length) + ' today</span></span></div>' +
+      const w = v[vui.who], st = w.status, pos = s.line.indexOf(vui.who);
+      const moveOpt = (o, label, note, off) => opt('data-o="' + o + '"' + (off ? ' disabled' : ''),
+        '<span class="v-opt-main">' + label + '</span><span class="v-opt-note">' + note + '</span>', 'col');
+      h = '<div class="v-p-who">' + vBadge(vui.who, 'huge') + '<span><span class="v-p-title">' + esc(w.name) + '</span><span class="v-p-sub" aria-live="polite">' + cars(w.tickets.length) + ' today' +
+          (pos >= 0 ? ' · ' + ordinal(pos + 1) + ' in line' : '') + '</span></span></div>' +
+        (pos >= 0 && s.line.length > 1
+          ? moveOpt('up', 'Move up', pos === 0 ? 'Already at the front of the line.' : 'One place closer to the front of the line.', pos === 0) +
+            moveOpt('down', 'Move down', pos === s.line.length - 1 ? 'Already at the end of the line.' : 'One place further back in the line.', pos === s.line.length - 1)
+          : '') +
         opt('data-o="toggle"', '<span class="v-opt-main">' + (st === 'ready' ? 'Take a break' : 'Back from break') + '</span>' +
           '<span class="v-opt-note">' + (st === 'ready' ? 'Comes off the line until you tap Back.' : 'Goes to the end of the line.') + '</span>', 'col') +
         opt('data-o="leave"', '<span class="v-opt-main">Left for the day</span><span class="v-opt-note">Comes off the line. Their cars stay on the sheet.</span>', 'col danger') +
@@ -1775,6 +1929,16 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
       case 'keep': setShift(Object.assign(valetClone(s), { kept: now })); vCloseOver(); break;
       case 'newshift': vNewShift(); break;
       case 'toggle': vui.prev = null; setShift(valetToggle(s, vui.who, now)); vCloseOver(); renderValets(); break;
+      // Move up / Move down: the sheet stays open to move again
+      case 'up': case 'down': {
+        const ns = valetReorder(s, vui.who, s.line.indexOf(vui.who) + (b.dataset.o === 'up' ? -1 : 1));
+        if (ns !== s) { vui.prev = null; setShift(ns); }
+        renderValets(); renderVOver();
+        // Keep focus on the option pressed (or the other one, at the front or end)
+        const again = $('#v-over [data-o="' + b.dataset.o + '"]:not([disabled])') || $('#v-over [data-o="' + (b.dataset.o === 'up' ? 'down' : 'up') + '"]');
+        if (again) again.focus();
+        break;
+      }
       case 'leave': vui.prev = null; setShift(valetLeave(s, vui.who, now)); vCloseOver(); renderValets(); break;
       case 'addnew': {
         const f = vForm();
@@ -1976,6 +2140,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
     root.classList.toggle('daylight', !!settings.daylight);
     root.classList.toggle('cards', settings.face === 'cards');
     root.classList.toggle('motion', !!settings.motion);
+    applySbPanel(); // StandBy panel shown or swiped away
     const night = !settings.daylight && settings.dim &&
       inNightWindow(new Date(), settings.dimStart, settings.dimEnd) &&
       Date.now() - state.lastTouch > 2 * MIN;
@@ -1995,6 +2160,66 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') (function 
       stage.style.transform = '';
     }
   }
+
+  /* ----- StandBy date: full ("Monday, December 21"), or "Mon, Dec 21" if it won't fit beside Valets and Closing ----- */
+
+  function fitSbDate(now) {
+    const el = $('#sb-date');
+    now = now || new Date();
+    el.textContent = now.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
+    if (el.getClientRects().length && el.scrollWidth > el.clientWidth) {
+      el.textContent = now.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+    }
+  }
+  window.addEventListener('resize', () => fitSbDate());
+  $('#sb-open-valets').addEventListener('click', openValets);
+  $('#sb-open-drawer').addEventListener('click', () => show('drawer'));
+
+  /* ----- StandBy: swipe down hides the prices and Check ticket, swipe up brings them back ----- */
+
+  const sbEl = $('#standby'), sbBottom = sbEl.querySelector('.sb-bottom');
+  const reduceMotion = () => { try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { return false; } };
+  // The panel's height, so hiding it frees exactly that much room for the clock
+  const sbMeasure = () => { if (sbBottom.offsetHeight) sbEl.style.setProperty('--sb-h', sbBottom.offsetHeight + 'px'); };
+  try { new ResizeObserver(sbMeasure).observe(sbBottom); } catch (e) { /* older phones: measured in applySbPanel */ }
+  function applySbPanel() {
+    const off = !settings.sbPanel;
+    sbMeasure();
+    sbEl.classList.toggle('sb-off', off);
+    sbBottom.inert = off;
+    if (off) sbBottom.setAttribute('aria-hidden', 'true'); else sbBottom.removeAttribute('aria-hidden');
+  }
+  let sbMoveTimer = null;
+  function setSbPanel(show) {
+    if (settings.sbPanel === show) return;
+    settings.sbPanel = show;
+    saveSettings();
+    // Slides in about 250 ms; instant with Motion effects off or Reduce Motion on
+    if (settings.motion && !reduceMotion() && sbEl.getClientRects().length) {
+      sbEl.classList.add('sb-moving');
+      clearTimeout(sbMoveTimer);
+      sbMoveTimer = setTimeout(() => sbEl.classList.remove('sb-moving'), 320);
+    }
+    applySbPanel();
+  }
+  let sbStart = null, sbSwiped = 0;
+  sbEl.addEventListener('pointerdown', (ev) => {
+    sbStart = ev.isPrimary ? { x: ev.clientX, y: ev.clientY, id: ev.pointerId } : null;
+  }, { passive: true });
+  sbEl.addEventListener('pointerup', (ev) => {
+    const st = sbStart; sbStart = null;
+    if (!st || ev.pointerId !== st.id) return;
+    const dir = swipeDir(st.x, st.y, ev.clientX, ev.clientY, window.innerHeight);
+    if (!dir) return; // a tap: buttons work as before
+    sbSwiped = Date.now();
+    setSbPanel(dir === 'up');
+  }, { passive: true });
+  sbEl.addEventListener('pointercancel', () => { sbStart = null; }, { passive: true });
+  // A swipe that ends on a button doesn't press it
+  sbEl.addEventListener('click', (ev) => {
+    if (Date.now() - sbSwiped < 500) { ev.stopPropagation(); ev.preventDefault(); }
+  }, true);
+  $('#sb-handle').addEventListener('click', () => setSbPanel(true));
 
   /* ----- Keep screen on (Screen Wake Lock) ----- */
 

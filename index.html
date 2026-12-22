@@ -38,7 +38,11 @@
 
   <!-- Landscape StandBy -->
   <main id="standby" class="screen">
-    <p id="sb-date" class="sb-date"></p>
+    <!-- Date on the left; Valets and Closing on the right, lined up with the clock's edge -->
+    <div class="sb-top">
+      <p id="sb-date" class="sb-date"></p>
+      <span class="sb-links"><button id="sb-open-valets" class="text-btn">Valets</button><button id="sb-open-drawer" class="text-btn">Closing</button></span>
+    </div>
     <div class="sb-time">
       <span class="sb-hh tile" data-hh>12</span>
       <span class="ampm" data-ap></span>
@@ -58,6 +62,8 @@
       </div>
       <button id="sb-to-checker" class="pill">Check ticket</button>
     </div>
+    <!-- Shown while the bottom panel is swiped away: tap to bring it back -->
+    <button id="sb-handle" class="sb-handle" aria-label="Show prices and Check ticket"></button>
   </main>
 
   <!-- Checker (step 2) -->
@@ -192,7 +198,7 @@
     </header>
     <h1 class="settings-title">Settings</h1>
     <div id="settings-body"></div>
-    <p class="st-footer">Park clock version 7. Settings stay on this phone and are never sent anywhere.</p>
+    <p class="st-footer">Park clock version 8. Settings stay on this phone and are never sent anywhere.</p>
   </main>
 
 </div>

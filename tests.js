@@ -7,7 +7,7 @@ const app = require('./app.js');
 const { fee, resolveEntry, nextIncrease, change, minutesParked, windows,
   formatWhen, paidOptions, DEFAULT_RATES, validateRates, formatDuration,
   formatTicketDate, formatLongDate, formatSince,
-  encodeSettings, decodeSettings, DEFAULT_SETTINGS } = app;
+  encodeSettings, decodeSettings, DEFAULT_SETTINGS, swipeDir } = app;
 
 let passed = 0, failed = 0;
 function test(name, fn) {
@@ -249,10 +249,54 @@ test('a code copied from the older version still restores, with Slide and motion
   assert.strictEqual(s.face, 'plain');
   assert.strictEqual(s.motion, true);
 });
+test('the code keeps the StandBy panel shown or hidden', () => {
+  const s = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+  assert.strictEqual(s.sbPanel, true); // shown by default
+  s.sbPanel = false;
+  assert.deepStrictEqual(decodeSettings(encodeSettings(s)), s);
+});
+test('a code from version 7 still restores, with the StandBy panel shown', () => {
+  const v7 = 'PC1-4mo.p0.99c.uk.3340.104.104.15o.2bc.0.2s.0.0.2s.2s.2tuo.rs0.2s.5k.2s.2s-l5';
+  const s = decodeSettings(v7);
+  assert.ok(s, 'v7 code decodes');
+  assert.strictEqual(s.anim, 'flip');
+  assert.strictEqual(s.face, 'cards');
+  assert.strictEqual(s.sbPanel, true);
+  const older = 'PC1-4mo.p0.99c.uk.3340.104.104.15o.2bc.0.2s.0.0.2s.2s.2tuo.rs0.2s-17'; // before animations
+  assert.strictEqual(decodeSettings(older).sbPanel, true);
+});
 test('new settings default to Slide, plain face, motion on', () => {
   assert.strictEqual(DEFAULT_SETTINGS.anim, 'slide');
   assert.strictEqual(DEFAULT_SETTINGS.face, 'plain');
   assert.strictEqual(DEFAULT_SETTINGS.motion, true);
+});
+
+/* ---- StandBy swipe ---- */
+console.log('\nStandBy swipe');
+const H = 390; // phone sideways
+test('a swipe down or up of 40 px or more counts', () => {
+  assert.strictEqual(swipeDir(400, 100, 405, 160, H), 'down');
+  assert.strictEqual(swipeDir(400, 300, 390, 200, H), 'up');
+  assert.strictEqual(swipeDir(400, 100, 400, 140, H), 'down'); // exactly 40 px
+});
+test('a tap or a short move is not a swipe', () => {
+  assert.strictEqual(swipeDir(400, 100, 400, 100, H), '');
+  assert.strictEqual(swipeDir(400, 100, 402, 139, H), ''); // 39 px
+});
+test('a mostly sideways move is not a swipe', () => {
+  assert.strictEqual(swipeDir(300, 100, 400, 160, H), ''); // 100 across, 60 down
+  assert.strictEqual(swipeDir(300, 100, 360, 160, H), ''); // as much across as down
+  assert.strictEqual(swipeDir(300, 100, 359, 160, H), 'down');
+});
+test('a swipe starting within 40 px of the bottom edge is left to the iPhone', () => {
+  assert.strictEqual(swipeDir(400, 351, 400, 200, H), ''); // home gesture area
+  assert.strictEqual(swipeDir(400, 389, 400, 300, H), '');
+  assert.strictEqual(swipeDir(400, 350, 400, 200, H), 'up'); // exactly 40 px above
+  assert.strictEqual(swipeDir(400, 351, 400, 395, H), ''); // down from there too
+});
+test('missing positions are not a swipe', () => {
+  assert.strictEqual(swipeDir(NaN, 100, 400, 200, H), '');
+  assert.strictEqual(swipeDir(400, 100, 400, 200, undefined), '');
 });
 
 /* ---- Closing (Tickets Cashiered) ---- */
@@ -309,7 +353,7 @@ test('cents add up exactly', () =>
 console.log('\nValets: the line');
 const { valetShift, valetNext, valetSkipped, valetOwner, valetJoin, valetUnjoin, valetSend,
   valetSkip, valetToggle, valetLeave, valetChange, valetMove, valetInitials, valetClash,
-  valetLoad, ordinal, nameList, valetTime, valetSendTo, valetStale } = app;
+  valetLoad, ordinal, nameList, valetTime, valetSendTo, valetStale, valetReorder } = app;
 const T0 = at(2026, 12, 10, 6, 0).getTime();
 const MIN = 60000;
 // The 12/10 AM paper sheet: Raymond, Jon, Moe and Kaylee signed in that order
@@ -529,6 +573,58 @@ test('saved times stay with their tickets when bad tickets are dropped', () => {
   const b = valetLoad({ shift: { start: T0, v: { MR: { name: 'Moe', tickets: ['12', 'x', '5'], times: [T0, T0 + MIN, T0 + 2 * MIN] } } } });
   assert.deepStrictEqual(b.shift.v.MR.tickets, ['12', '5']);
   assert.deepStrictEqual(b.shift.v.MR.times, [T0, T0 + 2 * MIN]);
+});
+
+console.log('\nValets: reorder the line');
+test('moving a valet to the front makes them up next', () => {
+  const s = valetReorder(sheet1210(), 'MR', 0);
+  assert.deepStrictEqual(s.line, ['MR', 'RB', 'JT', 'KA']);
+  assert.strictEqual(valetNext(s), 'MR');
+});
+test('moving the one up next further back changes who is next', () => {
+  const s = valetReorder(sheet1210(), 'RB', 2);
+  assert.deepStrictEqual(s.line, ['JT', 'MR', 'RB', 'KA']);
+  assert.strictEqual(valetNext(s), 'JT');
+});
+test('Move up / Move down: one place at a time, stopping at the ends', () => {
+  let s = valetReorder(sheet1210(), 'KA', 3 - 1); // Move up
+  assert.deepStrictEqual(s.line, ['RB', 'JT', 'KA', 'MR']);
+  s = valetReorder(s, 'RB', -1); // already at the front
+  assert.deepStrictEqual(s.line, ['RB', 'JT', 'KA', 'MR']);
+  s = valetReorder(s, 'RB', 99); // past the end lands at the end
+  assert.deepStrictEqual(s.line, ['JT', 'KA', 'MR', 'RB']);
+});
+test('dropping in the same place, or moving someone not in line, changes nothing', () => {
+  const a = sheet1210();
+  assert.strictEqual(valetReorder(a, 'JT', 1), a);
+  const b = valetToggle(a, 'JT', T0); // on break: not in the line
+  assert.strictEqual(valetReorder(b, 'JT', 0), b);
+  assert.strictEqual(valetReorder(a, 'ZZ', 0), a);
+  assert.strictEqual(valetReorder(a, 'MR', 1.5), a);
+});
+test('reordering clears skips, so the front of the line is up next', () => {
+  let s = valetSkip(sheet1210()); // Raymond skipped: Jon up next
+  s = valetReorder(s, 'KA', 1);
+  assert.deepStrictEqual(s.skip, []);
+  assert.strictEqual(valetNext(s), 'RB');
+});
+test('reordering leaves the shift passed in, the cars and the times alone', () => {
+  const a = valetSend(sheet1210(), '896', T0 + 5 * MIN); // Raymond to the end
+  const b = valetReorder(a, 'RB', 0);
+  assert.deepStrictEqual(a.line, ['JT', 'MR', 'KA', 'RB']);
+  assert.strictEqual(tix(b, 'RB'), '896');
+  assert.strictEqual(valetTime(b, 'RB', '896'), T0 + 5 * MIN);
+  assert.deepStrictEqual(b.order, a.order); // sign-in order on the sheet doesn't change
+});
+test('the new order survives a reload, and the next send follows it', () => {
+  const s = valetReorder(sheet1210(), 'KA', 0);
+  const saved = JSON.parse(JSON.stringify({ roster: [], shift: s, sent: null })); // as in parkclock.valets.v1
+  const back = valetLoad(saved).shift;
+  assert.deepStrictEqual(back.line, ['KA', 'RB', 'JT', 'MR']);
+  assert.strictEqual(valetNext(back), 'KA');
+  const after = valetSend(back, '940', T0);
+  assert.strictEqual(tix(after, 'KA'), '940');
+  assert.deepStrictEqual(after.line, ['RB', 'JT', 'MR', 'KA']);
 });
 
 console.log('\nValets: tap who takes it, and old sheets');
